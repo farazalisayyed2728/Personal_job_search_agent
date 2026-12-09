@@ -4,6 +4,7 @@
 # your actual resume and the profile derived from it
 resume.*
 my_resume.pdf
+Faraz_Ali_Resume.pdf
 profile.json
 !profile.example.json
 # generated output

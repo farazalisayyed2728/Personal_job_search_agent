@@ -50,6 +50,7 @@ filters:
   # Leave empty to accept every location.
   locations:
     - Pune
+    - Bangalore
     - bengaluru
     - india
 
