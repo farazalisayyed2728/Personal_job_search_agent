@@ -254,7 +254,7 @@ def run_agent(body: RunRequest, _auth: str = Depends(require_auth)):
             cmd.append("--no-draft")
         if body.send_email and body.mode == "live":
             cmd.append("--send")
-        if body.limit:
+        if body.limit is not None:
             if body.limit < 1 or body.limit > 25:
                 raise HTTPException(status_code=422, detail="limit must be between 1 and 25")
             cmd.extend(["--limit", str(body.limit)])
