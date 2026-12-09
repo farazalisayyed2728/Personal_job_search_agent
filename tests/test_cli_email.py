@@ -47,3 +47,13 @@ def test_run_emails_digest_when_there_are_no_new_jobs(
 
     assert result == expected_exit
     assert sent == [("subject", "digest")]
+
+
+def test_run_rejects_nonpositive_limit_before_fetching(monkeypatch):
+    monkeypatch.setattr(cli, "fetch_all_mock", lambda: pytest.fail("must not fetch"))
+    args = SimpleNamespace(
+        config="config.yaml", mock=True, scorer="keyword", no_draft=False,
+        send=False, limit=0,
+    )
+
+    assert cli.cmd_run(args) == 1

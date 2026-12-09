@@ -92,6 +92,10 @@ def cmd_profile(args) -> int:
 
 # ---------------------------------------------------------------------- run --
 def cmd_run(args) -> int:
+    if args.limit is not None and args.limit < 1:
+        print("--limit must be at least 1")
+        return 1
+
     cfg = _cfg(args.config)
     cfg["profile_file"] = _path_setting(cfg, "profile_file", "profile.json")
     cfg["seen_file"] = _path_setting(cfg, "seen_file", "seen.json")
@@ -125,7 +129,7 @@ def cmd_run(args) -> int:
     jobs = store.unseen(jobs)
     print(f"  new since last run: {len(jobs)}")
     candidates = len(jobs)
-    if args.limit:
+    if args.limit is not None:
         jobs = jobs[:args.limit]
         print(f"  --limit {args.limit} applied")
 
