@@ -49,6 +49,22 @@ def _cfg(path: str | Path) -> dict:
 
 
 def _load_profile(cfg: dict, allow_sample: bool) -> dict | None:
+    profile_json = os.getenv("JOBHUNT_PROFILE_JSON")
+    if profile_json:
+        try:
+            profile = json.loads(profile_json)
+        except json.JSONDecodeError as error:
+            print(f"JOBHUNT_PROFILE_JSON is not valid JSON: {error}")
+            return None
+        if not isinstance(profile, dict):
+            print("JOBHUNT_PROFILE_JSON must contain a JSON object")
+            return None
+        return profile
+
+    if os.getenv("VERCEL"):
+        print("JOBHUNT_PROFILE_JSON must be configured on Vercel")
+        return None
+
     path = Path(cfg.get("profile_file", "profile.json"))
     if path.exists():
         return json.loads(path.read_text(encoding="utf-8"))

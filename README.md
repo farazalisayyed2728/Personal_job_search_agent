@@ -171,14 +171,14 @@ python -m jobhunt stats                                 # + CSV export
 ## Scheduling
 
 [`.github/workflows/daily.yml`](.github/workflows/daily.yml) runs it at 06:00 IST
-on weekdays. `seen.json` is carried between runs with `actions/cache`, not
-committed — it's personal, and a `seen.json` in the repo would mark every job as
-already-seen for anyone who cloned it. Nothing personal ever enters git.
+on weekdays. The dashboard and scheduled runs share the private tracker in
+Neon Postgres; no personal `seen.json` file is committed.
 
 Repository **secrets** to set (Settings → Secrets and variables → Actions):
 
 | Secret | What |
 |---|---|
+| `DATABASE_URL` | Neon Postgres pooled connection string |
 | `PROFILE_JSON` | the entire contents of your local `profile.json` |
 | `ANTHROPIC_API_KEY` | (or `GEMINI_API_KEY` / `GROQ_API_KEY`) |
 | `SMTP_USER` / `SMTP_PASS` | Gmail address + **App Password**, not your login |
