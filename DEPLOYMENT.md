@@ -13,10 +13,10 @@ and Preview. The app creates its required tables automatically on first use.
 
 ## 2. Import this repository into Vercel
 
-Import the `PWP_jobhunt` Git repository and leave the Root Directory set to the
-repository root. Keep the default FastAPI framework detection. The root
-`vercel.json` builds `frontend/`; no separate Vercel frontend project or Render
-backend is needed.
+Import the `Personal_job_search_agent` Git repository and set Vercel's Root
+Directory to `./` (the repository root), not `frontend`. Keep the default
+FastAPI framework detection. The root `vercel.json` builds `frontend/`; no
+separate Vercel frontend project or Render backend is needed.
 
 Set these Vercel environment variables:
 

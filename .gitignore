@@ -10,6 +10,7 @@ profile.json
 # generated output
 out/
 *.html
+!frontend/index.html
 !jobhunt/templates/*.html
 
 # Your dedupe index and application tracker. Personal, and it must never ship
