@@ -231,6 +231,15 @@ class RunRequest(BaseModel):
 
 @app.get("/api/health")
 def health():
+    if os.getenv("DATABASE_URL") or os.getenv("VERCEL"):
+        try:
+            with connection() as conn:
+                conn.execute("SELECT 1")
+        except PersistenceError as error:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=str(error),
+            ) from error
     return {"ok": True, "service": "jobhunt-api"}
 
 

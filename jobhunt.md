@@ -127,8 +127,8 @@ Two gotchas I already hit — don't repeat them:
 1. The working package above
 2. `requirements.txt`, `.env.example`, `.gitignore`, `README.md`
 3. A GitHub Actions workflow that runs it every weekday at 06:00 IST, with
-   secrets for the API key and SMTP creds, and `seen.json` committed back to
-   the repo (or cached) so dedupe survives across runs
+   secrets for the API key, Neon database, and SMTP credentials so dedupe
+   survives across runs without committing personal data
 
 Start by getting `python -m jobhunt run --mock --scorer keyword` green
 end-to-end, then wire the real LLM calls, then the scheduler. Show me the

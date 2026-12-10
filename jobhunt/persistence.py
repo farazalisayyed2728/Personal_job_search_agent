@@ -2,10 +2,20 @@ from __future__ import annotations
 
 import os
 from contextlib import contextmanager
+from pathlib import Path
 from typing import Iterator
 
 import psycopg
 from psycopg import Connection
+
+
+if not os.getenv("VERCEL"):
+    local_env = Path(__file__).resolve().parents[1] / ".env"
+    if local_env.is_file():
+        for line in local_env.read_text(encoding="utf-8").splitlines():
+            if line.strip() and not line.lstrip().startswith("#") and "=" in line:
+                key, value = line.split("=", 1)
+                os.environ.setdefault(key.strip(), value.strip().strip("\"'"))
 
 
 class PersistenceError(RuntimeError):

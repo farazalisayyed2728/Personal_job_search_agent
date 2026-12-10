@@ -11,7 +11,8 @@ npm run dev
 ```
 
 In development, the UI connects to `http://localhost:8000`. Start the backend
-separately. Set `VITE_API_URL` in `.env.local` if your API runs elsewhere.
+separately. Leave `VITE_API_URL` unset locally, or set it in `.env.local` only
+if your API runs elsewhere.
 
 ## Deploy
 

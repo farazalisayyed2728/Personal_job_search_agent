@@ -333,8 +333,8 @@ for you on a schedule, for free, with your laptop closed.
 1. Push your `config.yaml` and `companies.yaml` changes to your fork.
    **`.env`, `profile.json`, your resume and `seen.json` are all gitignored and
    will not be pushed** — that's deliberate. Nothing personal enters git, so a
-   public fork is fine. Your key and profile go in as secrets in the next step,
-   and `seen.json` is carried between runs by GitHub's cache.
+   public fork is fine. Your key, profile, and Neon connection go in as
+   secrets in the next step.
 
 2. In your fork: **Settings → Secrets and variables → Actions**.
 
@@ -342,6 +342,7 @@ for you on a schedule, for free, with your laptop closed.
 
    | Secret | Value |
    |---|---|
+   | `DATABASE_URL` | Neon Postgres pooled connection string |
    | `PROFILE_JSON` | the entire contents of your local `profile.json`, pasted |
    | `GEMINI_API_KEY` | your key (or `GROQ_API_KEY` / `ANTHROPIC_API_KEY`) |
    | `SMTP_USER` | your Gmail address |
@@ -380,11 +381,9 @@ python -m jobhunt stats
 
 `out/tracker.csv` opens in Excel or Google Sheets.
 
-`seen.json` means you're never shown the same job twice. Don't delete it unless
-you want to start over. It's gitignored, so it stays on your machine — and in
-GitHub Actions it's kept in the cache between runs. If you pause the schedule
-for more than a week the cache expires and you'll be re-shown some older jobs
-once; that's the only downside, and it's harmless.
+`seen.json` means you're never shown the same job twice when running locally
+without a database. With `DATABASE_URL` configured, the tracker is stored in
+Neon and shared with the dashboard and scheduled workflow.
 
 ---
 
