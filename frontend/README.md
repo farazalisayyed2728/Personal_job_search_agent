@@ -21,6 +21,7 @@ Root Directory. The root `vercel.json` builds this frontend, and `server.py`
 serves its assets and the API on the same origin. See
 [`DEPLOYMENT.md`](../DEPLOYMENT.md) for database and environment setup.
 
-Set `VITE_API_URL=/` in Vercel so the dashboard sends API requests to this
-same-origin FastAPI app. Keep passwords and provider keys in Vercel environment
-variables, never in frontend variables.
+The dashboard uses same-origin API requests in production; no `VITE_API_URL`
+setting is needed. User passwords are hashed by the backend and stored in
+Neon. Keep database and provider credentials in Vercel environment variables,
+never in frontend variables.

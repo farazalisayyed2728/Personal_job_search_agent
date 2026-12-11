@@ -2,14 +2,14 @@ import React, { useEffect, useMemo, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
   ArrowUpRight, BriefcaseBusiness, Check, CircleDollarSign,
-  LayoutDashboard, MapPin, MoreHorizontal, Play, RefreshCw, Search,
+  LayoutDashboard, LogOut, MapPin, MoreHorizontal, Play, RefreshCw, Search,
   Settings2, SlidersHorizontal, Sparkles, Target,
 } from 'lucide-react'
 import './styles.css'
 
 const API_URL = (
   import.meta.env.VITE_API_URL ||
-  (import.meta.env.DEV ? 'http://localhost:8000' : 'https://jobhunt-api.onrender.com')
+  (import.meta.env.DEV ? 'http://localhost:8000' : '')
 ).replace(/\/$/, '')
 
 function Avatar({ name }) {
@@ -39,6 +39,8 @@ function Score({ value }) {
 function App() {
   const [dashboard, setDashboard] = useState(null)
   const [authenticated, setAuthenticated] = useState(false)
+  const [authMode, setAuthMode] = useState('login')
+  const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [authError, setAuthError] = useState('')
   const [loading, setLoading] = useState(true)
@@ -52,7 +54,16 @@ function App() {
   const [minimumScore, setMinimumScore] = useState(0)
   const [locationFilter, setLocationFilter] = useState('All locations')
   const [profileMenuOpen, setProfileMenuOpen] = useState(false)
-  const [emailOnRun, setEmailOnRun] = useState(true)
+  const [profileForm, setProfileForm] = useState({
+    name: '',
+    current_title: '',
+    core_skills: '',
+    target_titles: '',
+    target_locations: '',
+  })
+  const [profileMessage, setProfileMessage] = useState('')
+  const [profileSaving, setProfileSaving] = useState(false)
+  const [emailOnRun, setEmailOnRun] = useState(false)
 
   const load = async () => {
     setLoading(true)
@@ -94,20 +105,33 @@ function App() {
 
   useEffect(() => { checkSession() }, [])
 
-  const login = async (event) => {
+  useEffect(() => {
+    if (!dashboard?.profile) return
+    setProfileForm({
+      name: dashboard.profile.name || '',
+      current_title: dashboard.profile.current_title || '',
+      core_skills: (dashboard.profile.core_skills || []).join(', '),
+      target_titles: (dashboard.profile.target_titles || []).join(', '),
+      target_locations: (dashboard.profile.target_locations || []).join(', '),
+    })
+  }, [dashboard?.profile])
+
+  const authenticate = async (event) => {
     event.preventDefault()
     setAuthError('')
     try {
-      const response = await fetch(`${API_URL}/api/auth/login`, {
+      const registering = authMode === 'register'
+      const response = await fetch(`${API_URL}/api/auth/${registering ? 'register' : 'login'}`, {
         method: 'POST',
         credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ password }),
+        body: JSON.stringify({ email, password }),
       })
       if (!response.ok) {
-        setAuthError(response.status === 503
-          ? 'The backend password is not configured.'
-          : 'The password is incorrect.')
+        const error = await response.json().catch(() => ({}))
+        setAuthError((typeof error.detail === 'string' && error.detail) || (response.status === 503
+          ? 'Account service is unavailable. Check the database configuration.'
+          : 'Could not authenticate. Check your details and try again.'))
         return
       }
       setPassword('')
@@ -115,6 +139,46 @@ function App() {
       await load()
     } catch {
       setAuthError('Could not connect to the backend.')
+    }
+  }
+
+  const signOut = async () => {
+    try {
+      const response = await fetch(`${API_URL}/api/auth/logout`, { method: 'POST', credentials: 'include' })
+      if (!response.ok) throw new Error('Could not sign out. Please try again.')
+      setAuthenticated(false)
+      setDashboard(null)
+      setAuthError('')
+    } catch (error) {
+      setAuthError(error.message || 'Could not sign out. Please try again.')
+    }
+  }
+
+  const saveProfile = async (event) => {
+    event.preventDefault()
+    setProfileSaving(true)
+    setProfileMessage('')
+    try {
+      const response = await fetch(`${API_URL}/api/profile`, {
+        method: 'PUT',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: profileForm.name,
+          current_title: profileForm.current_title,
+          core_skills: profileForm.core_skills.split(',').map((item) => item.trim()).filter(Boolean),
+          target_titles: profileForm.target_titles.split(',').map((item) => item.trim()).filter(Boolean),
+          target_locations: profileForm.target_locations.split(',').map((item) => item.trim()).filter(Boolean),
+        }),
+      })
+      const data = await response.json()
+      if (!response.ok) throw new Error(data.detail || 'Could not save your profile.')
+      setDashboard((current) => ({ ...current, profile: data }))
+      setProfileMessage('Search profile saved.')
+    } catch (error) {
+      setProfileMessage(error.message || 'Could not save your profile.')
+    } finally {
+      setProfileSaving(false)
     }
   }
 
@@ -141,17 +205,22 @@ function App() {
         return
       }
       const output = String(data.output || '')
+      const noMatches = output.includes('nothing new today.') || output.includes('nothing cleared the threshold')
       setRunOutput(output)
-      if (!data.ok) {
-        setRunMessage('Search failed. Check the run details.')
-      } else if (output.includes('! email failed')) {
+      if (output.includes('! email failed')) {
         setRunMessage('Search finished, but email delivery failed. Check the run details.')
+      } else if (!data.ok) {
+        setRunMessage('Search failed. Check the run details.')
       } else if (emailOnRun && output.includes('mailed ->')) {
-        setRunMessage('Search finished and the digest email was sent.')
+        setRunMessage(noMatches
+          ? 'No matching jobs found; an empty digest was sent to your account email.'
+          : 'Search finished and the digest email was sent.')
       } else if (emailOnRun) {
         setRunMessage('Search finished, but no email confirmation was returned. Check the run details.')
+      } else if (noMatches) {
+        setRunMessage('No matching jobs found. Try broader role or location preferences.')
       } else {
-        setRunMessage('Search finished. Email sending is turned off.')
+        setRunMessage('Search finished.')
       }
       await load()
     } catch {
@@ -201,19 +270,27 @@ function App() {
   const stats = dashboard?.stats || {}
 
   if (!authenticated) {
+    const registering = authMode === 'register'
     return (
       <main className="login-page">
-        <form className="login-card" onSubmit={login}>
+        <form className="login-card" onSubmit={authenticate}>
           <div className="brand-mark login-mark"><Target size={22} /></div>
-          <p className="eyebrow">PRIVATE WORKSPACE</p>
-          <h1>Sign in to Job Hunt</h1>
-          <p>Enter the workspace password configured on the backend.</p>
+          <p className="eyebrow">PERSONAL WORKSPACE</p>
+          <h1>{registering ? 'Create your account' : 'Sign in to Job Hunt'}</h1>
+          <p>{registering ? 'Create an account to start your private job search.' : 'Sign in to continue to your job search.'}</p>
+          <label>
+            Email
+            <input type="email" value={email} onChange={(event) => setEmail(event.target.value)} autoComplete="email" maxLength="254" required />
+          </label>
           <label>
             Password
-            <input type="password" value={password} onChange={(event) => setPassword(event.target.value)} autoComplete="current-password" required />
+            <input type="password" value={password} onChange={(event) => setPassword(event.target.value)} autoComplete={registering ? 'new-password' : 'current-password'} minLength="12" maxLength="128" required />
           </label>
           {authError && <div className="login-error">{authError}</div>}
-          <button className="primary-button login-button" type="submit">Continue</button>
+          <button className="primary-button login-button" type="submit">{registering ? 'Create account' : 'Sign in'}</button>
+          <button className="auth-mode-button" type="button" onClick={() => { setAuthMode(registering ? 'login' : 'register'); setAuthError('') }}>
+            {registering ? 'Already have an account? Sign in' : 'New here? Create an account'}
+          </button>
         </form>
       </main>
     )
@@ -230,9 +307,9 @@ function App() {
           <button className={`nav-item ${activeTab === 'Overview' ? 'active' : ''}`} onClick={() => setActiveTab('Overview')}><LayoutDashboard size={18} />Overview</button>
           <button className={`nav-item ${activeTab === 'Opportunities' ? 'active' : ''}`} onClick={() => setActiveTab('Opportunities')}><BriefcaseBusiness size={18} />Opportunities<span className="nav-count">{jobs.length}</span></button>
           <button className={`nav-item ${activeTab === 'Application kit' ? 'active' : ''}`} onClick={() => setActiveTab('Application kit')}><CircleDollarSign size={18} />Application kit</button>
+          <button className={`nav-item ${activeTab === 'Preferences' ? 'active' : ''}`} onClick={() => setActiveTab('Preferences')}><Settings2 size={18} />Preferences</button>
         </nav>
         <div className="sidebar-bottom">
-          <button className={`nav-item ${activeTab === 'Preferences' ? 'active' : ''}`} onClick={() => setActiveTab('Preferences')}><Settings2 size={18} />Preferences</button>
           <div className="profile-mini">
             <Avatar name={profile.name} />
             <div><strong>{profile.name}</strong><span>{profile.current_title}</span></div>
@@ -249,6 +326,7 @@ function App() {
           </div>
           <div className="header-actions">
             <button className="icon-button" onClick={load} aria-label="Refresh dashboard"><RefreshCw size={17} className={loading ? 'spinning' : ''} /></button>
+            <button className="icon-button" onClick={signOut} aria-label="Sign out"><LogOut size={17} /></button>
             <button className="primary-button" onClick={runAgent} disabled={running}>
               {running ? <RefreshCw size={17} className="spinning" /> : <Play size={17} fill="currentColor" />}
               {running ? 'Running search' : 'Run search'}
@@ -362,7 +440,19 @@ function App() {
           <section className="workspace-view preferences-view">
             <div className="section-heading"><div><p className="eyebrow">WORKSPACE SETTINGS</p><h2>Preferences</h2></div></div>
             <div className="preferences-grid">
-              <div className="preference-row"><div><strong>Email after a live search</strong><span>Send the daily digest to your configured MAIL_TO address.</span></div><button className={`toggle ${emailOnRun ? 'on' : ''}`} onClick={() => setEmailOnRun((enabled) => !enabled)} aria-label="Toggle email after search"><span /></button></div>
+              <form className="profile-settings-form" onSubmit={saveProfile}>
+                <label>Name<input value={profileForm.name} maxLength="100" required onChange={(event) => setProfileForm({ ...profileForm, name: event.target.value })} /></label>
+                <label>Current role or goal<input value={profileForm.current_title} maxLength="160" onChange={(event) => setProfileForm({ ...profileForm, current_title: event.target.value })} placeholder="e.g. Junior Python developer" /></label>
+                <label>Core skills, comma-separated<input value={profileForm.core_skills} onChange={(event) => setProfileForm({ ...profileForm, core_skills: event.target.value })} placeholder="Python, Django, PostgreSQL" /></label>
+                <label>Target roles, comma-separated<input value={profileForm.target_titles} onChange={(event) => setProfileForm({ ...profileForm, target_titles: event.target.value })} placeholder="Python Developer, Backend Engineer" /></label>
+                <label>Target locations, comma-separated<input value={profileForm.target_locations} onChange={(event) => setProfileForm({ ...profileForm, target_locations: event.target.value })} placeholder="Pune, India, Remote" /></label>
+                <button className="primary-button" type="submit" disabled={profileSaving}>{profileSaving ? 'Saving' : 'Save search profile'}</button>
+                {profileMessage && <span className="profile-message">{profileMessage}</span>}
+              </form>
+              <label className="email-option">
+                <input type="checkbox" checked={emailOnRun} onChange={(event) => setEmailOnRun(event.target.checked)} />
+                <span><strong>Send this search digest to my account email</strong><small>Only your account email receives this run’s digest. SMTP must be configured.</small></span>
+              </label>
               <div className="preference-row"><div><strong>Minimum match score</strong><span>Filter opportunities below this score.</span></div><div className="preference-control"><input type="range" min="0" max="10" value={minimumScore} onChange={(event) => setMinimumScore(Number(event.target.value))} /><b>{minimumScore}/10</b></div></div>
               <div className="preference-row"><div><strong>Target locations</strong><span>Used as the quick location filter.</span></div><select value={locationFilter} onChange={(event) => setLocationFilter(event.target.value)}><option>All locations</option><option>Pune</option><option>Bengaluru</option><option>India</option><option>Remote</option></select></div>
             </div>

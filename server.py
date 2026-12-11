@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import secrets
@@ -16,7 +17,8 @@ from fastapi import Depends, FastAPI, HTTPException, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, field_validator
+from psycopg.types.json import Jsonb
 
 from jobhunt.persistence import PersistenceError, connection
 from jobhunt.store import Store
@@ -24,9 +26,10 @@ from jobhunt.store import Store
 ROOT = Path(__file__).resolve().parent
 app = FastAPI(title="Job Hunt Agent", version="1.0")
 
-AUTH_PASSWORD = os.getenv("JOBHUNT_PASSWORD", "").strip()
 SESSION_COOKIE = "jobhunt_session"
 RUN_LOCK = threading.Lock()
+PASSWORD_ITERATIONS = 600_000
+EMAIL_PATTERN = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
 allowed_origins = [
     origin.strip()
@@ -42,17 +45,129 @@ app.add_middleware(
 )
 
 
-class LoginRequest(BaseModel):
+class Credentials(BaseModel):
+    email: str
     password: str
+
+    @field_validator("email")
+    @classmethod
+    def normalize_email(cls, value: str) -> str:
+        normalized = value.strip().lower()
+        if len(normalized) > 254 or not EMAIL_PATTERN.fullmatch(normalized):
+            raise ValueError("Enter a valid email address")
+        return normalized
+
+    @field_validator("password")
+    @classmethod
+    def validate_password(cls, value: str) -> str:
+        if len(value) < 12 or len(value) > 128:
+            raise ValueError("Password must be between 12 and 128 characters")
+        return value
+
+
+class ProfileUpdate(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+    current_title: str = Field(default="", max_length=160)
+    core_skills: list[str] = Field(default_factory=list, max_length=40)
+    target_titles: list[str] = Field(default_factory=list, max_length=20)
+    target_locations: list[str] = Field(default_factory=list, max_length=30)
+    years_experience: float | None = Field(default=None, ge=0, le=80)
+    domains: list[str] = Field(default_factory=list, max_length=40)
+    notable_projects: list[str] = Field(default_factory=list, max_length=20)
+    education: str = Field(default="", max_length=2000)
+    seniority: str = Field(default="", max_length=80)
+
+    @field_validator("name")
+    @classmethod
+    def trim_name(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("This field cannot be empty")
+        return cleaned
+
+    @field_validator("current_title", "education", "seniority")
+    @classmethod
+    def trim_text(cls, value: str) -> str:
+        return value.strip()
+
+    @field_validator("core_skills", "target_titles", "target_locations", "domains")
+    @classmethod
+    def trim_list(cls, values: list[str]) -> list[str]:
+        cleaned = [value.strip()[:100] for value in values if value.strip()]
+        return list(dict.fromkeys(cleaned))
+
+    @field_validator("notable_projects")
+    @classmethod
+    def trim_projects(cls, values: list[str]) -> list[str]:
+        return [value.strip()[:2000] for value in values if value.strip()]
+
+
+def hash_password(password: str) -> str:
+    salt = secrets.token_bytes(16)
+    digest = hashlib.pbkdf2_hmac(
+        "sha256", password.encode("utf-8"), salt, PASSWORD_ITERATIONS
+    )
+    return f"pbkdf2_sha256${PASSWORD_ITERATIONS}${salt.hex()}${digest.hex()}"
+
+
+def verify_password(password: str, stored_hash: str) -> bool:
+    try:
+        algorithm, rounds, salt_hex, digest_hex = stored_hash.split("$")
+        if algorithm != "pbkdf2_sha256":
+            return False
+        expected = bytes.fromhex(digest_hex)
+        actual = hashlib.pbkdf2_hmac(
+            "sha256", password.encode("utf-8"), bytes.fromhex(salt_hex), int(rounds)
+        )
+    except (ValueError, TypeError):
+        return False
+    return secrets.compare_digest(actual, expected)
+
+
+_DUMMY_PASSWORD_HASH = hash_password("not-a-real-password")
+
+
+def attempt_key(request: Request, action: str) -> str:
+    forwarded_for = request.headers.get("x-forwarded-for", "")
+    client = forwarded_for.split(",", 1)[0].strip()
+    if not client:
+        client = request.client.host if request.client else "unknown"
+    return hashlib.sha256(f"{action}:{client}".encode()).hexdigest()
+
+
+def check_auth_rate_limit(conn, client_hash: str) -> bool:
+    conn.execute(
+        "DELETE FROM jobhunt_login_attempts WHERE attempted_at < now() - interval '5 minutes'"
+    )
+    failures = conn.execute(
+        """
+        SELECT count(*) FROM jobhunt_login_attempts
+        WHERE client_hash = %s AND attempted_at > now() - interval '5 minutes'
+        """,
+        (client_hash,),
+    ).fetchone()[0]
+    return failures < 5
+
+
+def create_session(conn, user_id: int) -> str:
+    conn.execute("DELETE FROM jobhunt_sessions WHERE expires_at <= now()")
+    token = secrets.token_urlsafe(32)
+    conn.execute(
+        """
+        INSERT INTO jobhunt_sessions (token_hash, user_id, expires_at)
+        VALUES (%s, %s, %s)
+        """,
+        (
+            hashlib.sha256(token.encode()).hexdigest(),
+            user_id,
+            datetime.now(timezone.utc) + timedelta(hours=12),
+        ),
+    )
+    return token
 
 
 def require_auth(request: Request):
     token = request.cookies.get(SESSION_COOKIE)
-    if not AUTH_PASSWORD:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="JOBHUNT_PASSWORD is not configured",
-        )
     if not token:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -62,8 +177,8 @@ def require_auth(request: Request):
         with connection() as conn:
             session = conn.execute(
                 """
-                SELECT 1 FROM jobhunt_sessions
-                WHERE token_hash = %s AND expires_at > now()
+                SELECT user_id FROM jobhunt_sessions
+                WHERE token_hash = %s AND expires_at > now() AND user_id IS NOT NULL
                 """,
                 (hashlib.sha256(token.encode()).hexdigest(),),
             ).fetchone()
@@ -77,70 +192,12 @@ def require_auth(request: Request):
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Authentication required",
         )
-    return token
+    return session[0]
 
 
-@app.post("/api/auth/login")
-def login(body: LoginRequest, response: Response, request: Request):
-    if not AUTH_PASSWORD:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="JOBHUNT_PASSWORD is not configured",
-        )
-    client = request.client.host if request.client else "unknown"
-    client_hash = hashlib.sha256(client.encode()).hexdigest()
-    token = None
-    try:
-        with connection() as conn:
-            conn.execute(
-                "DELETE FROM jobhunt_login_attempts WHERE attempted_at < now() - interval '5 minutes'"
-            )
-            failures = conn.execute(
-                """
-                SELECT count(*) FROM jobhunt_login_attempts
-                WHERE client_hash = %s AND attempted_at > now() - interval '5 minutes'
-                """,
-                (client_hash,),
-            ).fetchone()[0]
-            if failures >= 5:
-                raise HTTPException(
-                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                    detail="Too many login attempts",
-                )
-            if not secrets.compare_digest(body.password, AUTH_PASSWORD):
-                conn.execute(
-                    "INSERT INTO jobhunt_login_attempts (client_hash) VALUES (%s)",
-                    (client_hash,),
-                )
-            else:
-                token = secrets.token_urlsafe(32)
-                conn.execute(
-                    "DELETE FROM jobhunt_login_attempts WHERE client_hash = %s",
-                    (client_hash,),
-                )
-                conn.execute(
-                    """
-                    INSERT INTO jobhunt_sessions (token_hash, expires_at)
-                    VALUES (%s, %s)
-                    """,
-                    (
-                        hashlib.sha256(token.encode()).hexdigest(),
-                        datetime.now(timezone.utc) + timedelta(hours=12),
-                    ),
-                )
-    except PersistenceError as error:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=str(error),
-        ) from error
-    if not token:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid password",
-        )
+def set_session_cookie(response: Response, token: str) -> None:
     secure = (
-        os.getenv("RENDER", "") != ""
-        or os.getenv("VERCEL", "") != ""
+        os.getenv("VERCEL", "") != ""
         or os.getenv("COOKIE_SECURE", "false").lower() == "true"
     )
     response.set_cookie(
@@ -148,9 +205,118 @@ def login(body: LoginRequest, response: Response, request: Request):
         token,
         httponly=True,
         secure=secure,
-        samesite="none" if secure else "lax",
+        samesite="lax",
         max_age=60 * 60 * 12,
     )
+
+
+@app.post("/api/auth/register", status_code=status.HTTP_201_CREATED)
+def register(body: Credentials, response: Response, request: Request):
+    client_hash = attempt_key(request, "register")
+    token = None
+    existing_email = False
+    try:
+        with connection() as conn:
+            if not check_auth_rate_limit(conn, client_hash):
+                raise HTTPException(
+                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                    detail="Too many attempts. Try again in a few minutes.",
+                )
+            profile = {
+                "name": body.email.split("@", 1)[0],
+                "current_title": "",
+                "core_skills": [],
+                "target_titles": [],
+                "target_locations": [],
+            }
+            user = conn.execute(
+                """
+                INSERT INTO jobhunt_users (email, password_hash, profile)
+                VALUES (%s, %s, %s)
+                ON CONFLICT (email) DO NOTHING
+                RETURNING user_id
+                """,
+                (body.email, hash_password(body.password), Jsonb(profile)),
+            ).fetchone()
+            if user:
+                token = create_session(conn, user[0])
+                conn.execute(
+                    "DELETE FROM jobhunt_login_attempts WHERE client_hash = %s",
+                    (client_hash,),
+                )
+            else:
+                existing_email = True
+                conn.execute(
+                    "INSERT INTO jobhunt_login_attempts (client_hash) VALUES (%s)",
+                    (client_hash,),
+                )
+    except PersistenceError as error:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(error),
+        ) from error
+    if existing_email:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="An account with this email already exists.",
+        )
+    if not token:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Could not create an account.",
+        )
+    set_session_cookie(response, token)
+    return {"ok": True}
+
+
+@app.post("/api/auth/login")
+def login(body: Credentials, response: Response, request: Request):
+    client_hash = attempt_key(request, "login")
+    token = None
+    invalid_credentials = False
+    try:
+        with connection() as conn:
+            if not check_auth_rate_limit(conn, client_hash):
+                raise HTTPException(
+                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                    detail="Too many attempts. Try again in a few minutes.",
+                )
+            user = conn.execute(
+                "SELECT user_id, password_hash FROM jobhunt_users WHERE email = %s",
+                (body.email,),
+            ).fetchone()
+            password_matches = verify_password(
+                body.password,
+                user[1] if user else _DUMMY_PASSWORD_HASH,
+            )
+            if not user or not password_matches:
+                invalid_credentials = True
+                conn.execute(
+                    "INSERT INTO jobhunt_login_attempts (client_hash) VALUES (%s)",
+                    (client_hash,),
+                )
+            else:
+                token = create_session(conn, user[0])
+                conn.execute(
+                    "DELETE FROM jobhunt_login_attempts WHERE client_hash = %s",
+                    (client_hash,),
+                )
+    except PersistenceError as error:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(error),
+        ) from error
+    if invalid_credentials:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid email or password",
+        )
+    if not token:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Could not create a session.",
+        )
+    set_session_cookie(response, token)
     return {"ok": True}
 
 
@@ -164,7 +330,7 @@ def auth_status(request: Request):
             session = conn.execute(
                 """
                 SELECT 1 FROM jobhunt_sessions
-                WHERE token_hash = %s AND expires_at > now()
+                WHERE token_hash = %s AND expires_at > now() AND user_id IS NOT NULL
                 """,
                 (hashlib.sha256(token.encode()).hexdigest(),),
             ).fetchone()
@@ -226,7 +392,7 @@ class RunRequest(BaseModel):
     mode: Literal["mock", "live"] = "mock"
     limit: int | None = None
     no_draft: bool = False
-    send_email: bool = True
+    send_email: bool = False
 
 
 @app.get("/api/health")
@@ -243,48 +409,72 @@ def health():
     return {"ok": True, "service": "jobhunt-api"}
 
 
-def get_profile_data() -> dict:
-    profile_json = os.getenv("JOBHUNT_PROFILE_JSON")
-    if profile_json:
-        try:
-            data = json.loads(profile_json)
-        except json.JSONDecodeError as error:
-            raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail="JOBHUNT_PROFILE_JSON is not valid JSON",
-            ) from error
-        if not isinstance(data, dict):
-            raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail="JOBHUNT_PROFILE_JSON must contain a JSON object",
-            )
-        return data
-    if os.getenv("VERCEL"):
+def get_profile_data(user_id: int) -> dict:
+    try:
+        with connection() as conn:
+            row = conn.execute(
+                "SELECT profile FROM jobhunt_users WHERE user_id = %s",
+                (user_id,),
+            ).fetchone()
+    except PersistenceError as error:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="JOBHUNT_PROFILE_JSON is not configured",
-        )
+            detail=str(error),
+        ) from error
+    if not row:
+        raise HTTPException(status_code=404, detail="Account not found")
+    return row[0]
 
-    cfg = read_yaml(ROOT / "config.yaml", {})
-    profile_setting = os.getenv(
-        "JOBHUNT_PROFILE_FILE",
-        str(cfg.get("profile_file", "profile.json")),
+
+def get_account_email(user_id: int) -> str:
+    try:
+        with connection() as conn:
+            row = conn.execute(
+                "SELECT email FROM jobhunt_users WHERE user_id = %s",
+                (user_id,),
+            ).fetchone()
+    except PersistenceError as error:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(error),
+        ) from error
+    if not row:
+        raise HTTPException(status_code=404, detail="Account not found")
+    return row[0]
+
+
+def user_search_filters(profile: dict) -> dict:
+    titles = [
+        re.escape(title)
+        for title in profile.get("target_titles", [])
+        if isinstance(title, str) and title.strip()
+    ]
+    titles.extend(
+        [
+            r"\b(back[\s-]?end)\b",
+            r"\bsoftware\s+(developer|engineer|development engineer)\b",
+            r"\bsde\b",
+            r"\bpython\s+(developer|engineer)\b",
+            r"\b(junior|jr\.?|entry[\s-]?level|graduate|intern)\b.*\b(backend|software|developer|engineer)\b",
+        ]
     )
-    profile_path = Path(profile_setting)
-    if not profile_path.is_absolute():
-        profile_path = ROOT / profile_path
-    data = read_json(profile_path, {})
-    return data or read_json(ROOT / "profile.example.json", {})
+    return {
+        "include_titles": list(dict.fromkeys(titles)),
+        "locations": profile.get("target_locations", []),
+        "exclude_titles": [
+            r"\b(senior|sr\.?|lead|staff|principal|manager|director|vp|head of)\b"
+        ],
+    }
 
 
-def get_store() -> Store:
+def get_store(user_id: int) -> Store:
     cfg = read_yaml(ROOT / "config.yaml", {})
     seen_setting = os.getenv(
         "JOBHUNT_SEEN_FILE",
         str(cfg.get("seen_file", "seen.json")),
     )
     try:
-        return Store(seen_setting)
+        return Store(seen_setting, user_id=user_id)
     except PersistenceError as error:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -293,14 +483,38 @@ def get_store() -> Store:
 
 
 @app.get("/api/profile")
-def profile(_auth: str = Depends(require_auth)):
-    return get_profile_data()
+def profile(user_id: int = Depends(require_auth)):
+    return get_profile_data(user_id)
+
+
+@app.put("/api/profile")
+def update_profile(body: ProfileUpdate, user_id: int = Depends(require_auth)):
+    profile_data = body.model_dump(exclude_unset=True)
+    try:
+        with connection() as conn:
+            result = conn.execute(
+                """
+                UPDATE jobhunt_users
+                SET profile = profile || %s
+                WHERE user_id = %s
+                RETURNING profile
+                """,
+                (Jsonb(profile_data), user_id),
+            ).fetchone()
+    except PersistenceError as error:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(error),
+        ) from error
+    if not result:
+        raise HTTPException(status_code=404, detail="Account not found")
+    return result[0]
 
 
 @app.get("/api/dashboard")
-def dashboard(_auth: str = Depends(require_auth)):
+def dashboard(user_id: int = Depends(require_auth)):
     cfg = read_yaml(ROOT / "config.yaml", {})
-    tracker = get_store().data
+    tracker = get_store(user_id).data
 
     rows = []
     for job_id, row in tracker.items():
@@ -315,7 +529,7 @@ def dashboard(_auth: str = Depends(require_auth)):
         else 0
     )
 
-    profile_data = get_profile_data()
+    profile_data = get_profile_data(user_id)
     companies = read_yaml(ROOT / "companies.yaml", {}).get("companies", [])
     return {
         "profile": profile_data,
@@ -336,15 +550,19 @@ def dashboard(_auth: str = Depends(require_auth)):
 
 
 @app.patch("/api/jobs/{job_id}")
-def update_applied(job_id: str, body: AppliedRequest, _auth: str = Depends(require_auth)):
-    store = get_store()
+def update_applied(
+    job_id: str,
+    body: AppliedRequest,
+    user_id: int = Depends(require_auth),
+):
+    store = get_store(user_id)
     if not store.mark_applied(job_id, body.applied):
         raise HTTPException(status_code=404, detail="Job not found")
     return {"ok": True, "job_id": job_id, "applied": body.applied}
 
 
 @app.post("/api/run")
-def run_agent(body: RunRequest, _auth: str = Depends(require_auth)):
+def run_agent(body: RunRequest, user_id: int = Depends(require_auth)):
     if not RUN_LOCK.acquire(blocking=False):
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="A job-search run is already in progress")
     database_lock_owner = None
@@ -354,12 +572,35 @@ def run_agent(body: RunRequest, _auth: str = Depends(require_auth)):
             cmd.extend(["--mock", "--scorer", "keyword"])
         if body.no_draft:
             cmd.append("--no-draft")
-        if body.send_email and body.mode == "live":
-            cmd.append("--send")
         if body.limit is not None:
             if body.limit < 1 or body.limit > 25:
                 raise HTTPException(status_code=422, detail="limit must be between 1 and 25")
             cmd.extend(["--limit", str(body.limit)])
+
+        profile = get_profile_data(user_id)
+        if (
+            not profile.get("current_title")
+            or not profile.get("core_skills")
+            or not profile.get("target_titles")
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Add your current role, core skills, and target roles before running a search.",
+            )
+        recipient_email = None
+        if body.send_email:
+            if body.mode != "live":
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail="Email delivery is available for live searches only.",
+                )
+            if not os.getenv("SMTP_USER") or not os.getenv("SMTP_PASS"):
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail="SMTP_USER and SMTP_PASS must be configured to send email.",
+                )
+            recipient_email = get_account_email(user_id)
+            cmd.append("--send")
 
         if os.getenv("DATABASE_URL") or os.getenv("VERCEL"):
             database_lock_owner = secrets.token_urlsafe(24)
@@ -389,6 +630,13 @@ def run_agent(body: RunRequest, _auth: str = Depends(require_auth)):
                 )
 
         run_env = os.environ.copy()
+        run_env["JOBHUNT_USER_ID"] = str(user_id)
+        run_env["JOBHUNT_PROFILE_JSON"] = json.dumps(profile)
+        if recipient_email:
+            run_env["MAIL_TO"] = recipient_email
+        run_env["JOBHUNT_USER_FILTERS_JSON"] = json.dumps(
+            user_search_filters(profile)
+        )
         if os.getenv("VERCEL"):
             run_env["JOBHUNT_DIGEST_FILE"] = "/tmp/jobhunt-digest.html"
             run_env["JOBHUNT_TRACKER_CSV"] = "/tmp/jobhunt-tracker.csv"

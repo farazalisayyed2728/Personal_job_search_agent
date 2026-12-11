@@ -125,6 +125,7 @@ main { min-width: 0; padding: 28px 34px 42px; }
 .login-card input:focus { border-color: #8e99aa; box-shadow: 0 0 0 3px #edf0f4; }
 .login-error { margin-top: 10px; border-radius: 8px; padding: 9px 10px; background: #faf0f0; color: #9b5454; font-size: 12px; }
 .login-button { justify-content: center; margin-top: 14px; }
+.auth-mode-button { margin-top: 14px; border: 0; background: transparent; color: #596579; cursor: pointer; font-size: 12px; }
 
 .workspace-view { max-width: 1280px; margin: 0 auto; border: 1px solid #e5e7ec; border-radius: 12px; background: #fff; }
 .workspace-view > .job-list { min-height: 400px; }
@@ -144,6 +145,16 @@ main { min-width: 0; padding: 28px 34px 42px; }
 .kit-grid article strong { display: block; margin-top: 14px; font-family: 'Manrope', sans-serif; font-size: 18px; }
 .kit-grid article p { margin: 8px 0 0; color: #7c8492; font-size: 11px; line-height: 1.5; }
 .preferences-grid { padding: 4px 18px 18px; }
+.email-option { min-height: 82px; display: flex; align-items: center; gap: 12px; border-bottom: 1px solid #edf0f3; cursor: pointer; }
+.email-option input { width: 16px; height: 16px; accent-color: #252a35; }
+.email-option strong, .email-option small { display: block; }
+.email-option strong { color: #1d2433; font-size: 13px; }
+.email-option small { margin-top: 5px; color: #9299a5; font-size: 11px; }
+.profile-settings-form { display: grid; gap: 12px; padding: 14px 0 18px; border-bottom: 1px solid #edf0f3; }
+.profile-settings-form label { display: grid; gap: 6px; color: #697285; font-size: 11px; font-weight: 600; }
+.profile-settings-form input { width: 100%; height: 36px; border: 1px solid #dde2e7; border-radius: 7px; padding: 0 9px; color: #596579; }
+.profile-settings-form .primary-button { justify-self: start; }
+.profile-message { color: #697285; font-size: 11px; }
 .preference-row { min-height: 82px; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 16px; border-bottom: 1px solid #edf0f3; }
 .preference-row:last-child { border-bottom: 0; }
 .preference-row strong, .preference-row span { display: block; }
@@ -197,6 +208,7 @@ main { min-width: 0; padding: 28px 34px 42px; }
   .stat-card { min-height: 96px; padding: 12px; }
   .stat-card span { display: none; }
   .header-actions .icon-button { display: none; }
+  .header-actions .icon-button[aria-label="Sign out"] { display: grid; }
   .primary-button { padding: 0 11px; }
   .job-card { grid-template-columns: 36px minmax(0, 1fr); }
   .company-logo { width: 36px; height: 36px; }

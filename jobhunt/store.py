@@ -14,10 +14,11 @@ from .persistence import PersistenceError, connection
 
 
 class Store:
-    def __init__(self, path: str | Path = "seen.json"):
+    def __init__(self, path: str | Path = "seen.json", user_id: int | None = None):
         self.path = Path(path)
         self.data: dict[str, dict] = {}
         self.database = bool(os.getenv("DATABASE_URL"))
+        self.user_id = user_id
         if self.database:
             self._load_database()
         elif os.getenv("VERCEL"):
@@ -30,7 +31,15 @@ class Store:
 
     def _load_database(self) -> None:
         with connection() as conn:
-            rows = conn.execute("SELECT job_id, data FROM jobhunt_jobs").fetchall()
+            if self.user_id is None:
+                rows = conn.execute(
+                    "SELECT job_id, data FROM jobhunt_jobs"
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT job_id, data FROM jobhunt_user_jobs WHERE user_id = %s",
+                    (self.user_id,),
+                ).fetchall()
         self.data = {job_id: row for job_id, row in rows}
 
     def unseen(self, jobs: list[Job]) -> list[Job]:
@@ -59,14 +68,27 @@ class Store:
             if new_rows:
                 with connection() as conn:
                     with conn.cursor() as cursor:
-                        cursor.executemany(
-                            """
-                            INSERT INTO jobhunt_jobs (job_id, data)
-                            VALUES (%s, %s)
-                            ON CONFLICT (job_id) DO NOTHING
-                            """,
-                            [(job_id, Jsonb(row)) for job_id, row in new_rows],
-                        )
+                        if self.user_id is None:
+                            cursor.executemany(
+                                """
+                                INSERT INTO jobhunt_jobs (job_id, data)
+                                VALUES (%s, %s)
+                                ON CONFLICT (job_id) DO NOTHING
+                                """,
+                                [(job_id, Jsonb(row)) for job_id, row in new_rows],
+                            )
+                        else:
+                            cursor.executemany(
+                                """
+                                INSERT INTO jobhunt_user_jobs (user_id, job_id, data)
+                                VALUES (%s, %s, %s)
+                                ON CONFLICT (user_id, job_id) DO NOTHING
+                                """,
+                                [
+                                    (self.user_id, job_id, Jsonb(row))
+                                    for job_id, row in new_rows
+                                ],
+                            )
         else:
             self.save()
 
@@ -82,17 +104,30 @@ class Store:
         self.data[job_id]["applied_on"] = applied_on
         if self.database:
             with connection() as conn:
-                conn.execute(
-                    """
-                    UPDATE jobhunt_jobs
-                    SET data = jsonb_set(
-                        jsonb_set(data, '{applied}', %s::jsonb, true),
-                        '{applied_on}', %s::jsonb, true
+                if self.user_id is None:
+                    conn.execute(
+                        """
+                        UPDATE jobhunt_jobs
+                        SET data = jsonb_set(
+                            jsonb_set(data, '{applied}', %s::jsonb, true),
+                            '{applied_on}', %s::jsonb, true
+                        )
+                        WHERE job_id = %s
+                        """,
+                        (Jsonb(applied), Jsonb(applied_on), job_id),
                     )
-                    WHERE job_id = %s
-                    """,
-                    (Jsonb(applied), Jsonb(applied_on), job_id),
-                )
+                else:
+                    conn.execute(
+                        """
+                        UPDATE jobhunt_user_jobs
+                        SET data = jsonb_set(
+                            jsonb_set(data, '{applied}', %s::jsonb, true),
+                            '{applied_on}', %s::jsonb, true
+                        )
+                        WHERE user_id = %s AND job_id = %s
+                        """,
+                        (Jsonb(applied), Jsonb(applied_on), self.user_id, job_id),
+                    )
         else:
             self.save()
         return True
@@ -121,13 +156,27 @@ class Store:
         if self.database:
             with connection() as conn:
                 with conn.cursor() as cursor:
-                    cursor.executemany(
-                        """
-                        INSERT INTO jobhunt_jobs (job_id, data)
-                        VALUES (%s, %s)
-                        ON CONFLICT (job_id) DO UPDATE SET data = EXCLUDED.data
-                        """,
-                        [(job_id, Jsonb(row)) for job_id, row in self.data.items()],
-                    )
+                    if self.user_id is None:
+                        cursor.executemany(
+                            """
+                            INSERT INTO jobhunt_jobs (job_id, data)
+                            VALUES (%s, %s)
+                            ON CONFLICT (job_id) DO UPDATE SET data = EXCLUDED.data
+                            """,
+                            [(job_id, Jsonb(row)) for job_id, row in self.data.items()],
+                        )
+                    else:
+                        cursor.executemany(
+                            """
+                            INSERT INTO jobhunt_user_jobs (user_id, job_id, data)
+                            VALUES (%s, %s, %s)
+                            ON CONFLICT (user_id, job_id)
+                            DO UPDATE SET data = EXCLUDED.data
+                            """,
+                            [
+                                (self.user_id, job_id, Jsonb(row))
+                                for job_id, row in self.data.items()
+                            ],
+                        )
         else:
             self.path.write_text(json.dumps(self.data, indent=2, ensure_ascii=False))

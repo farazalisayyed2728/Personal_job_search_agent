@@ -117,10 +117,23 @@ def cmd_run(args) -> int:
     cfg["seen_file"] = _path_setting(cfg, "seen_file", "seen.json")
     cfg["digest_file"] = _path_setting(cfg, "digest_file", "out/digest.html")
     cfg["tracker_csv"] = _path_setting(cfg, "tracker_csv", "out/tracker.csv")
+    user_filters = os.getenv("JOBHUNT_USER_FILTERS_JSON")
+    if user_filters:
+        try:
+            overrides = json.loads(user_filters)
+        except json.JSONDecodeError as error:
+            print(f"JOBHUNT_USER_FILTERS_JSON is not valid JSON: {error}")
+            return 1
+        if not isinstance(overrides, dict):
+            print("JOBHUNT_USER_FILTERS_JSON must contain a JSON object")
+            return 1
+        cfg["filters"] = {**(cfg.get("filters") or {}), **overrides}
     profile = _load_profile(cfg, allow_sample=args.mock)
     if profile is None:
         return 1
-    store = Store(cfg.get("seen_file", "seen.json"))
+    user_id = os.getenv("JOBHUNT_USER_ID")
+    store_path = cfg.get("seen_file", "seen.json")
+    store = Store(store_path, user_id=int(user_id)) if user_id else Store(store_path)
     filters = cfg.get("filters", {}) or {}
 
     # ---- 1. fetch

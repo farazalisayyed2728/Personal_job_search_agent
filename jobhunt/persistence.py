@@ -45,10 +45,29 @@ def connection() -> Iterator[Connection]:
             )
             conn.execute(
                 """
+                CREATE TABLE IF NOT EXISTS jobhunt_users (
+                    user_id BIGSERIAL PRIMARY KEY,
+                    email TEXT NOT NULL UNIQUE,
+                    password_hash TEXT NOT NULL,
+                    profile JSONB NOT NULL DEFAULT '{}'::jsonb,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+                )
+                """
+            )
+            conn.execute(
+                """
                 CREATE TABLE IF NOT EXISTS jobhunt_sessions (
                     token_hash TEXT PRIMARY KEY,
+                    user_id BIGINT NOT NULL REFERENCES jobhunt_users(user_id) ON DELETE CASCADE,
                     expires_at TIMESTAMPTZ NOT NULL
                 )
+                """
+            )
+            conn.execute(
+                """
+                ALTER TABLE jobhunt_sessions
+                ADD COLUMN IF NOT EXISTS user_id BIGINT
+                REFERENCES jobhunt_users(user_id) ON DELETE CASCADE
                 """
             )
             conn.execute(
@@ -56,6 +75,16 @@ def connection() -> Iterator[Connection]:
                 CREATE TABLE IF NOT EXISTS jobhunt_login_attempts (
                     client_hash TEXT NOT NULL,
                     attempted_at TIMESTAMPTZ NOT NULL DEFAULT now()
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS jobhunt_user_jobs (
+                    user_id BIGINT NOT NULL REFERENCES jobhunt_users(user_id) ON DELETE CASCADE,
+                    job_id TEXT NOT NULL,
+                    data JSONB NOT NULL,
+                    PRIMARY KEY (user_id, job_id)
                 )
                 """
             )

@@ -1,50 +1,59 @@
-# Deploy the complete app to Vercel
+# Deploy the public app to Vercel
 
-The frontend and FastAPI backend are in this repository. Vercel builds the
-React app and serves its assets alongside the API from one project and domain.
-The tracker and login sessions use Neon Postgres because Vercel Functions do
-not have persistent local storage.
+The React frontend and FastAPI backend deploy from the repository root as one
+Vercel project and domain. Public users create their own accounts; Neon stores
+password hashes, sessions, search profiles, and per-user job trackers.
 
 ## 1. Create a Neon database
 
-Create a Neon Postgres project and copy its pooled connection string from the
-Neon dashboard. Add it to the Vercel project as `DATABASE_URL` for Production
-and Preview. The app creates its required tables automatically on first use.
+Create a Neon Postgres project and copy its pooled connection string. Do not
+paste the connection string into source code or chat. Add it in Vercel under
+**Settings → Environment Variables** as `DATABASE_URL` for Production and
+Preview. The app creates and migrates its tables automatically.
 
 ## 2. Import this repository into Vercel
 
-Import the `PWP_jobhunt` Git repository and leave the Root Directory set to the
-repository root. Keep the default FastAPI framework detection. The root
-`vercel.json` builds `frontend/`; no separate Vercel frontend project or Render
-backend is needed.
+Import `farazalisayyed2728/Personal_job_search_agent`. Set the **Production
+Branch** to `main` and **Root Directory** to `./` (the repository root). Keep
+the default FastAPI framework detection. The root `vercel.json` installs
+frontend dependencies and builds `frontend/`; do not create a separate
+frontend project or a Render service.
 
-Set these Vercel environment variables:
+Add these Vercel environment variables:
 
 | Variable | Purpose |
 |---|---|
 | `DATABASE_URL` | Neon pooled PostgreSQL connection string |
-| `JOBHUNT_PASSWORD` | Strong password for dashboard login |
-| `JOBHUNT_PROFILE_JSON` | Private profile JSON, pasted as a JSON object |
-| `VITE_API_URL` | Set to `/` so the dashboard calls this Vercel domain |
-| `ANTHROPIC_API_KEY` | Or the key for the configured LLM provider |
-| `SMTP_USER` | Sender email account, if sending digests |
-| `SMTP_PASS` | Gmail App Password, if sending digests |
-| `MAIL_TO` | Digest recipient, if sending digests |
+| `SMTP_USER` | Sender account, if users want email digests |
+| `SMTP_PASS` | Sender password or Gmail App Password |
+| `SMTP_HOST` | Optional; defaults to `smtp.gmail.com` |
+| `SMTP_PORT` | Optional; defaults to `587` |
 
-Add any provider configuration variables required by `jobhunt/providers.py`.
-Never commit database URLs, passwords, API keys, or the private profile.
+Remove stale `JOBHUNT_PASSWORD`, `JOBHUNT_PROFILE_JSON`, and `VITE_API_URL`
+variables from the Vercel project if they were copied from the old deployment.
 
-Deploy after setting the variables. Open `/api/health` to verify the API; the
-dashboard is at `/`. The login, job tracker, and daily pipeline all use the
-same Vercel project. A first deployment starts with an empty Neon tracker; the
-old Render disk cannot be mounted by Vercel.
+If users will run live searches, add the provider key required by
+`jobhunt/providers.py` (for example `GEMINI_API_KEY` or `ANTHROPIC_API_KEY`).
+Provider keys are shared by all users and their searches use your provider
+account, so configure billing/usage limits before enabling live searches.
+Email is opt-in per search and goes only to that signed-in account's email;
+users cannot choose another recipient. Configure SMTP before enabling email.
+
+There is no shared login password and no frontend API URL to configure. Users
+register with their own email and a password of at least 12 characters. Their
+profiles and trackers are stored separately in Neon.
+
+Deploy after setting environment variables. Open `/api/health` to verify the
+API and `/` to register a user. Complete the search profile before running a
+search. Existing Render disk data is not migrated; each account starts with an
+empty tracker.
 
 ## Scheduled runs
 
-The existing GitHub Actions workflow still runs the daily email digest. Add
-`DATABASE_URL` as a GitHub Actions secret so scheduled runs share the same
-Neon tracker as the dashboard. Keep `PROFILE_JSON`, your LLM key, and SMTP
-secrets configured in GitHub Actions as documented in the root README.
+The existing GitHub Actions workflow is separate from the public dashboard: it
+uses the `PROFILE_JSON`, provider, and SMTP GitHub Actions secrets to run the
+original private daily digest. It does not read or modify user accounts or
+per-user dashboard trackers.
 
 ## Local development
 
@@ -61,6 +70,6 @@ npm --prefix frontend ci
 npm --prefix frontend run dev
 ```
 
-For local development, leave `VITE_API_URL` unset; Vite connects to
-`http://localhost:8000`. Configure `DATABASE_URL` locally only if you want to
-use Neon instead of the local `seen.json` file.
+In development, leave `VITE_API_URL` unset; Vite connects to
+`http://localhost:8000`. Set `DATABASE_URL` in the local `.env` to test
+registration and account-backed storage with Neon. Never commit `.env`.
