@@ -183,7 +183,9 @@ def cmd_run(args) -> int:
     if scorer == "llm" and not any(j.score is not None for j in jobs):
         print("\n! screening scored nothing: every batch failed.\n"
               "  Not recording these jobs, so the next run retries them.\n"
-              "  Check the warnings above (bad key, rate limit, wrong model id).")
+              "  Check the warnings above (key, quota, or model availability).\n"
+              "  Temporary Gemini 429/5xx errors are retried; if they persist,\n"
+              "  try again later or set SCREEN_MODEL to another available model.")
         return 1
 
     threshold = float(cfg.get("score_threshold", 7.0))

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import base64
 import os
+import time
 from typing import Any
 
 import requests
@@ -123,16 +124,51 @@ class GeminiProvider(Provider):
     name = "gemini"
     required_env = "GEMINI_API_KEY"
     BASE = "https://generativelanguage.googleapis.com/v1beta/models"
+    MAX_RETRIES = 3
+    RETRYABLE_STATUS_CODES = {408, 429, 500, 502, 503, 504}
 
     def _post(self, model: str, body: dict) -> str:
-        r = requests.post(
-            f"{self.BASE}/{model}:generateContent",
-            params={"key": self._env("GEMINI_API_KEY")},
-            json=body,
-            timeout=TIMEOUT,
-        )
+        url = f"{self.BASE}/{model}:generateContent"
+        params = {"key": self._env("GEMINI_API_KEY")}
+        for attempt in range(self.MAX_RETRIES + 1):
+            try:
+                r = requests.post(url, params=params, json=body, timeout=TIMEOUT)
+            except requests.RequestException as error:
+                if attempt == self.MAX_RETRIES:
+                    raise LLMError(
+                        f"gemini request failed after {attempt + 1} attempts: {error}"
+                    ) from error
+                delay = min(2 ** attempt, 8)
+                print(
+                    f"  ! gemini request failed ({type(error).__name__}); "
+                    f"retrying in {delay}s ({attempt + 1}/{self.MAX_RETRIES})"
+                )
+                time.sleep(delay)
+                continue
+
+            if (
+                r.status_code in self.RETRYABLE_STATUS_CODES
+                and attempt < self.MAX_RETRIES
+            ):
+                try:
+                    delay = min(max(float(r.headers.get("Retry-After", 0)), 0), 8)
+                except (TypeError, ValueError):
+                    delay = 0
+                if not delay:
+                    delay = min(2 ** attempt, 8)
+                print(
+                    f"  ! gemini HTTP {r.status_code}; retrying in "
+                    f"{delay:g}s ({attempt + 1}/{self.MAX_RETRIES})"
+                )
+                time.sleep(delay)
+                continue
+            break
+
         if r.status_code != 200:
-            raise LLMError(f"gemini HTTP {r.status_code}: {r.text[:300]}")
+            raise LLMError(
+                f"gemini HTTP {r.status_code} after {attempt + 1} attempt(s): "
+                f"{r.text[:300]}"
+            )
         try:
             candidate = r.json()["candidates"][0]
         except (KeyError, IndexError, ValueError) as e:

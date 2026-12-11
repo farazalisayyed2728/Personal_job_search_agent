@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -352,3 +353,114 @@ def test_both_stages_ask_for_json_mode_and_leave_room_for_thinking():
 def test_providers_without_document_support_say_so():
     with pytest.raises(providers.UnsupportedDocument):
         providers.GroqProvider().complete_document("m", "prompt", b"%PDF", 100)
+
+
+def test_gemini_retries_temporary_service_unavailable(clean_env):
+    clean_env.setenv("GEMINI_API_KEY", "test-key")
+    responses = [
+        SimpleNamespace(status_code=503, text="busy", headers={}, json=lambda: {}),
+        SimpleNamespace(status_code=503, text="busy", headers={}, json=lambda: {}),
+        SimpleNamespace(
+            status_code=200,
+            text="ok",
+            headers={},
+            json=lambda: {
+                "candidates": [{
+                    "content": {"parts": [{"text": "[]"}]},
+                    "finishReason": "STOP",
+                }],
+            },
+        ),
+    ]
+    calls = []
+    delays = []
+    clean_env.setattr(
+        providers.requests,
+        "post",
+        lambda *args, **kwargs: calls.append((args, kwargs)) or responses.pop(0),
+    )
+    clean_env.setattr(providers.time, "sleep", delays.append)
+
+    result = providers.GeminiProvider().complete("model", "", "prompt", 100)
+
+    assert result == "[]"
+    assert len(calls) == 3
+    assert delays == [1, 2]
+
+
+def test_gemini_stops_after_bounded_transient_retries(clean_env):
+    clean_env.setenv("GEMINI_API_KEY", "test-key")
+    response = SimpleNamespace(
+        status_code=503,
+        text="temporarily unavailable",
+        headers={},
+        json=lambda: {},
+    )
+    calls = []
+    delays = []
+    clean_env.setattr(
+        providers.requests,
+        "post",
+        lambda *args, **kwargs: calls.append(True) or response,
+    )
+    clean_env.setattr(providers.time, "sleep", delays.append)
+
+    with pytest.raises(LLMError, match="503 after 4 attempt"):
+        providers.GeminiProvider().complete("model", "", "prompt", 100)
+
+    assert len(calls) == 4
+    assert delays == [1, 2, 4]
+
+
+def test_gemini_does_not_retry_permanent_request_errors(clean_env):
+    clean_env.setenv("GEMINI_API_KEY", "test-key")
+    response = SimpleNamespace(
+        status_code=400,
+        text="invalid request",
+        headers={},
+        json=lambda: {},
+    )
+    calls = []
+    delays = []
+    clean_env.setattr(
+        providers.requests,
+        "post",
+        lambda *args, **kwargs: calls.append(True) or response,
+    )
+    clean_env.setattr(providers.time, "sleep", delays.append)
+
+    with pytest.raises(LLMError, match="400 after 1 attempt"):
+        providers.GeminiProvider().complete("model", "", "prompt", 100)
+
+    assert calls == [True]
+    assert delays == []
+
+
+def test_gemini_retries_temporary_network_errors(clean_env):
+    clean_env.setenv("GEMINI_API_KEY", "test-key")
+    response = SimpleNamespace(
+        status_code=200,
+        text="ok",
+        headers={},
+        json=lambda: {
+            "candidates": [{
+                "content": {"parts": [{"text": "[]"}]},
+                "finishReason": "STOP",
+            }],
+        },
+    )
+    calls = []
+    delays = []
+
+    def post(*args, **kwargs):
+        calls.append(True)
+        if len(calls) == 1:
+            raise providers.requests.Timeout("temporary timeout")
+        return response
+
+    clean_env.setattr(providers.requests, "post", post)
+    clean_env.setattr(providers.time, "sleep", delays.append)
+
+    assert providers.GeminiProvider().complete("model", "", "prompt", 100) == "[]"
+    assert calls == [True, True]
+    assert delays == [1]

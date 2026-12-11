@@ -1,72 +1,117 @@
 # jobhunt configuration. Everything tunable lives here — no editing Python.
 #
-# Tune `filters` first. It is deterministic, free, and it is what keeps the
-# LLM bill small: roughly 2000 raw postings -> 40 candidates before a single
-# token is spent.
+# Profile: Faraz Ali — fresher, Python / Django / PostgreSQL backend,
+# REST APIs, learning AI engineering. Target: full-time fresher roles
+# and PAID internships in India (Maharashtra first) or remote.
+#
+# Indian fresher postings mostly say "Developer", not "Engineer"
+# ("Python Developer", "Django Developer", "Jr. Software Developer").
+# The old filters required "engineer", which is why almost nothing passed.
 
 filters:
   # Title regexes, matched case-insensitively against the job title only.
   # A title must match at least one include AND zero excludes.
-  #
-  # Gotcha: "sde" as a bare regex does NOT match "Software Development
-  # Engineer" — different words entirely. Use \bsde\b for the acronym and
-  # list the spelled-out variants separately, as below.
   include_titles:
-    - '\b(software|backend|back-end|server|platform|infrastructure|infra|systems|distributed|cloud)\b.*\bengineer\b'
-    - '\bengineer\b.*\b(backend|back-end|platform|infrastructure|infra|systems|distributed)\b'
-    - '\bsde\b'
-    - '\bsde\s*-?\s*(i{1,3}|[123])\b'
+    # --- core stack: Python / Django / backend ---
+    - '\b(python|django|flask|fastapi)\b'
+    - '\b(backend|back-end|back end)\b.*\b(developer|engineer|programmer|intern)\b'
+    - '\b(api|rest api)\b.*\b(developer|engineer)\b'
+    - '\b(sql|database|postgres|postgresql)\b.*\b(developer|engineer)\b'
+
+    # --- general entry-level software titles ---
+    - '\b(software|application|web)\s+(developer|engineer|programmer)\b'
     - 'software development engineer'
-    - 'software engineer'
-    - 'site reliability engineer'
-    - '\bsre\b'
-    - 'member of technical staff'
-    - '\b(intern|internship|apprentice|trainee)\b'  
-    # systems / networking track — matches your DPDK, packet-processing and
-    # kernel background. Drop these if you widen away from low-level work.
-    - '\bnetwork(ing)?\s+(software\s+)?engineer\b'
-    - '\b(kernel|embedded|firmware|driver|packet|dataplane|data plane)\b.*\bengineer\b'
-    - '\bengineer\b.*\b(kernel|packet|dataplane|networking|performance)\b'
-    - '\bperformance engineer\b'
-    - '\bsystems engineer\b'
-    - '\bc\+\+\b.*\bengineer\b'
-    - '\bengineer\b.*\bc\+\+\b'
+    - '\bsde\b'
+    - '\bmember of technical staff\b'
+    - '\bfull[\s-]?stack\b'                       # many use Python; the LLM screen drops MERN-only ones
+    - '\b(junior|jr\.?|entry[\s-]?level|fresher|freshers|graduate|associate)\b.*\b(developer|engineer|programmer)\b'
+    - '\bgraduate engineer trainee\b'
+    - '\bget\b.*\b(software|it|developer)\b'
+
+    # --- internships / trainee programs (paid filtered below + by LLM) ---
+    - '\b(intern|internship|apprentice|trainee)\b'
+
+    # --- AI engineering (you are learning it; junior roles only) ---
+    - '\b(ai|genai|gen ai|llm)\b.*\b(developer|engineer|intern)\b'
 
   # Anything matching these is dropped even if an include matched.
   exclude_titles:
-    - '\b(staff|principal|distinguished|fellow|architect)\b'      # too senior for now
-    # "Senior" at 2.5 years is a consistent 3-4 from the screener — dropping it
-    # here is free, dropping it after an LLM call is not. Delete this line once
-    # you are ~4 years in, or if you want to stretch-apply anyway.
-    - '\bsenior\b'
-    - '\b(director|vp|vice president|head of|chief|cto)\b'
-    - '\b(manager|management)\b'
-    # - '\b(intern|internship|apprentice|trainee)\b'                # too junior
-    - '\b(sales|account executive|marketing|recruit|support|success)\b'
-    - '\b(frontend|front-end|ios|android|mobile|game|designer)\b' # wrong discipline
-    - '\b(data scientist|machine learning scientist|research scientist)\b'
+    # too senior
+    - '\b(senior|sr\.?|lead|staff|principal|distinguished|architect|fellow)\b'
+    - '\b(manager|management|director|vp|vice president|head of|chief|cto)\b'
+    - '\bsde\s*-?\s*(ii|iii|iv|[2-9])\b'
+    - '\b(software engineer|developer)\s*-?\s*(ii|iii|iv)\b'
+    # experience written in the title, e.g. "3+ yrs", "4-6 years"
+    - '\b([2-9]|1[0-9])\s*\+?\s*(-\s*\d+\s*)?(yrs?|years?)\b'
+
+    # unpaid / not a real job
+    - '\b(unpaid|volunteer|stipend[\s-]?free|without stipend)\b'
+    - '\b(trainer|faculty|tutor|mentor|teacher|lecturer|instructor)\b'
+
+    # wrong discipline
+    - '\b(sales|marketing|recruit|recruiter|hr|human resources|business development|bde|telecaller|telesales)\b'
+    - '\b(support|customer|helpdesk|help desk|data entry|bpo|voice process)\b'
+    - '\b(content|seo|graphic|ui/ux|ux|designer|video editor)\b'
+    - '\b(frontend|front-end|front end|ios|android|flutter|react native|game|unity)\b'
+    - '\b(data scientist|research scientist|machine learning scientist)\b'
+    - '\b(mechanical|civil|electrical|chemical|production|quality|qa tester|manual testing)\b'
+
+    # other stacks — dropped only if "python" is NOT also in the title
+    - '^(?!.*python).*\b(java|php|laravel|\.net|dot net|c#|ruby|golang|salesforce|sap|wordpress|shopify)\b'
 
   # Substrings matched against "<location> <title>", case-insensitive.
-  # Leave empty to accept every location.
+  # Note: "india" alone would also match "Indiana" (US), so states are
+  # listed explicitly and "india" only appears with punctuation around it.
   locations:
-    - Pune
-    - Bangalore
+    # home region first
+    - nashik
+    - jalgaon
+    - pune
+    - pimpri
+    - hinjewadi
+    - mumbai
+    - thane
+    - navi mumbai
+    - nagpur
+    - aurangabad
+    - sambhajinagar
+    - maharashtra
+    # major Indian tech hubs
+    - bangalore
     - bengaluru
-    - india
+    - karnataka
+    - hyderabad
+    - telangana
+    - chennai
+    - noida
+    - gurgaon
+    - gurugram
+    - delhi
+    - ahmedabad
+    - indore
+    # country-level postings
+    - ', india'
+    - '- india'
+    - '(india)'
+    - 'india remote'
+    - 'remote india'
+    - 'pan india'
 
   # If true, anything reading as remote passes the location gate.
+  # Caveat: this also lets in "Remote (US only)" roles. The LLM screen
+  # should score those low because profile.json says you are in India.
   allow_remote: true
 
-  # Drop postings older than this. Set to null to disable.
-  # Boards often re-stamp `updated_at`, so this is a soft signal, not a promise.
-  max_age_days: 30
+  # Fresher roles fill fast. 21 days keeps the list fresh without
+  # starving it. Boards re-stamp dates, so treat this as a soft signal.
+  max_age_days: 21
 
 # --- LLM stages -------------------------------------------------------------
 screen_batch_size: 8      # jobs per screening call. Higher = cheaper, sloppier.
-screen_jd_chars: 1400     # JD truncation for screening
+screen_jd_chars: 1800     # a bit longer so "stipend", "0-1 years", "unpaid" are seen
 draft_jd_chars: 6000      # JD truncation for drafting
-score_threshold: 7.0      # below this, no draft and no digest slot
-max_per_digest: 5         # hard cap on expensive draft calls per run
+score_threshold: 6.0      # fresher fit rarely scores 7+; raise back once results flow
+max_per_digest: 8         # hard cap on expensive draft calls per run
 
 # --- paths ------------------------------------------------------------------
 companies_file: companies.yaml
