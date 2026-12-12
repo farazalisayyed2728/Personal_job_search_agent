@@ -1,3 +1,6 @@
+from pathlib import Path
+from fastapi.responses import FileResponse
+from fastapi import HTTPException
 from __future__ import annotations
 
 import json
@@ -694,3 +697,27 @@ if (FRONTEND_DIST / "assets").is_dir():
         StaticFiles(directory=FRONTEND_DIST / "assets"),
         name="frontend-assets",
     )
+
+
+# Frontend production build
+BASE_DIR = Path(__file__).resolve().parent
+FRONTEND_DIST = BASE_DIR / "frontend" / "dist"
+
+
+if FRONTEND_DIST.exists():
+
+    @app.get("/{full_path:path}", include_in_schema=False)
+    async def serve_frontend(full_path: str):
+
+        # Unknown API routes should return 404
+        if full_path.startswith("api/"):
+            raise HTTPException(status_code=404, detail="API endpoint not found")
+
+        # Check whether requested frontend file exists
+        requested_file = (FRONTEND_DIST / full_path).resolve()
+
+        if requested_file.is_relative_to(FRONTEND_DIST.resolve()) and requested_file.is_file():
+            return FileResponse(requested_file)
+
+        # React Router fallback
+        return FileResponse(FRONTEND_DIST / "index.html")
