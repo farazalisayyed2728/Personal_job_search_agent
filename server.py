@@ -26,6 +26,7 @@ from psycopg.types.json import Jsonb
 from jobhunt.persistence import PersistenceError, connection
 from jobhunt.store import Store
 
+
 ROOT = Path(__file__).resolve().parent
 app = FastAPI(title="Job Hunt Agent", version="1.0")
 
@@ -700,24 +701,32 @@ if (FRONTEND_DIST / "assets").is_dir():
 
 
 # Frontend production build
-BASE_DIR = Path(__file__).resolve().parent
-FRONTEND_DIST = BASE_DIR / "frontend" / "dist"
+FRONTEND_DIST = ROOT / "frontend" / "dist"
 
 
 if FRONTEND_DIST.exists():
 
+    app.mount(
+        "/assets",
+        StaticFiles(directory=FRONTEND_DIST / "assets"),
+        name="frontend-assets",
+    )
+
     @app.get("/{full_path:path}", include_in_schema=False)
     async def serve_frontend(full_path: str):
 
-        # Unknown API routes should return 404
         if full_path.startswith("api/"):
-            raise HTTPException(status_code=404, detail="API endpoint not found")
+            raise HTTPException(
+                status_code=404,
+                detail="API endpoint not found",
+            )
 
-        # Check whether requested frontend file exists
         requested_file = (FRONTEND_DIST / full_path).resolve()
 
-        if requested_file.is_relative_to(FRONTEND_DIST.resolve()) and requested_file.is_file():
+        if (
+            requested_file.is_relative_to(FRONTEND_DIST.resolve())
+            and requested_file.is_file()
+        ):
             return FileResponse(requested_file)
 
-        # React Router fallback
         return FileResponse(FRONTEND_DIST / "index.html")
