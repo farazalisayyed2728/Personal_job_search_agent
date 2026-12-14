@@ -39,10 +39,16 @@ function Score({ value }) {
 function App() {
   const [dashboard, setDashboard] = useState(null)
   const [authenticated, setAuthenticated] = useState(false)
-  const [authMode, setAuthMode] = useState('login')
+  const [authMode, setAuthMode] = useState(() => (
+    new URLSearchParams(window.location.search).has('token') ? 'reset' : 'login'
+  ))
+  const [resetToken, setResetToken] = useState(() => (
+    new URLSearchParams(window.location.search).get('token') || ''
+  ))
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [authError, setAuthError] = useState('')
+  const [authMessage, setAuthMessage] = useState('')
   const [loading, setLoading] = useState(true)
   const [running, setRunning] = useState(false)
   const [query, setQuery] = useState('')
@@ -119,7 +125,40 @@ function App() {
   const authenticate = async (event) => {
     event.preventDefault()
     setAuthError('')
+    setAuthMessage('')
     try {
+      if (authMode === 'forgot') {
+        const response = await fetch(`${API_URL}/api/auth/forgot-password`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email }),
+        })
+        const data = await response.json().catch(() => ({}))
+        if (!response.ok) {
+          setAuthError(data.detail || 'Could not request a password reset. Try again.')
+          return
+        }
+        setAuthMessage(data.message)
+        return
+      }
+      if (authMode === 'reset') {
+        const response = await fetch(`${API_URL}/api/auth/reset-password`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ token: resetToken, password }),
+        })
+        const data = await response.json().catch(() => ({}))
+        if (!response.ok) {
+          setAuthError(data.detail || 'Could not reset your password. Request a new link.')
+          return
+        }
+        setPassword('')
+        setResetToken('')
+        setAuthMode('login')
+        setAuthMessage(data.message)
+        window.history.replaceState({}, '', window.location.pathname)
+        return
+      }
       const registering = authMode === 'register'
       const response = await fetch(`${API_URL}/api/auth/${registering ? 'register' : 'login'}`, {
         method: 'POST',
@@ -135,6 +174,7 @@ function App() {
         return
       }
       setPassword('')
+      setAuthMessage('')
       setAuthenticated(true)
       await load()
     } catch {
@@ -271,26 +311,68 @@ function App() {
 
   if (!authenticated) {
     const registering = authMode === 'register'
+    const recovering = authMode === 'forgot'
+    const resetting = authMode === 'reset'
     return (
       <main className="login-page">
         <form className="login-card" onSubmit={authenticate}>
           <div className="brand-mark login-mark"><Target size={22} /></div>
           <p className="eyebrow">PERSONAL WORKSPACE</p>
-          <h1>{registering ? 'Create your account' : 'Sign in to Job Hunt'}</h1>
-          <p>{registering ? 'Create an account to start your private job search.' : 'Sign in to continue to your job search.'}</p>
-          <label>
-            Email
-            <input type="email" value={email} onChange={(event) => setEmail(event.target.value)} autoComplete="email" maxLength="254" required />
-          </label>
-          <label>
-            Password
-            <input type="password" value={password} onChange={(event) => setPassword(event.target.value)} autoComplete={registering ? 'new-password' : 'current-password'} minLength="12" maxLength="128" required />
-          </label>
+          <h1>
+            {registering ? 'Create your account' : recovering ? 'Reset your password'
+              : resetting ? 'Choose a new password' : 'Sign in to Job Hunt'}
+          </h1>
+          <p>
+            {registering ? 'Create an account to start your private job search.'
+              : recovering ? "Enter your account email and we'll send a reset link if it's registered."
+                : resetting ? 'Choose a new password for your account.'
+                  : 'Sign in to continue to your job search.'}
+          </p>
+          {!resetting && (
+            <label>
+              Email
+              <input type="email" value={email} onChange={(event) => setEmail(event.target.value)} autoComplete="email" maxLength="254" required />
+            </label>
+          )}
+          {!recovering && (
+            <label>
+              Password
+              <input type="password" value={password} onChange={(event) => setPassword(event.target.value)} autoComplete={registering || resetting ? 'new-password' : 'current-password'} minLength="12" maxLength="128" required />
+            </label>
+          )}
           {authError && <div className="login-error">{authError}</div>}
-          <button className="primary-button login-button" type="submit">{registering ? 'Create account' : 'Sign in'}</button>
-          <button className="auth-mode-button" type="button" onClick={() => { setAuthMode(registering ? 'login' : 'register'); setAuthError('') }}>
-            {registering ? 'Already have an account? Sign in' : 'New here? Create an account'}
+          {authMessage && <div className="login-success">{authMessage}</div>}
+          <button className="primary-button login-button" type="submit">
+            {registering ? 'Create account' : recovering ? 'Send reset link'
+              : resetting ? 'Update password' : 'Sign in'}
           </button>
+          {!resetting && (
+            <button className="auth-mode-button" type="button" onClick={() => {
+              setAuthMode(recovering ? 'login' : registering ? 'login' : 'register')
+              setAuthError('')
+              setAuthMessage('')
+            }}>
+              {recovering ? 'Back to sign in' : registering ? 'Already have an account? Sign in' : 'New here? Create an account'}
+            </button>
+          )}
+          {authMode === 'login' && (
+            <button className="auth-mode-button" type="button" onClick={() => {
+              setAuthMode('forgot')
+              setAuthError('')
+              setAuthMessage('')
+            }}>
+              Forgot password?
+            </button>
+          )}
+          {resetting && (
+            <button className="auth-mode-button" type="button" onClick={() => {
+              setAuthMode('forgot')
+              setResetToken('')
+              setAuthError('')
+            }}>
+              Request a new reset link
+            </button>
+          )}
         </form>
       </main>
     )

@@ -28,6 +28,7 @@ Add these Vercel environment variables:
 | `SMTP_PASS` | Sender password or Gmail App Password |
 | `SMTP_HOST` | Optional; defaults to `smtp.gmail.com` |
 | `SMTP_PORT` | Optional; defaults to `587` |
+| `PUBLIC_APP_URL` | Canonical app URL used in password reset links (for example `https://your-app.vercel.app`) |
 
 Remove stale `JOBHUNT_PASSWORD`, `JOBHUNT_PROFILE_JSON`, and `VITE_API_URL`
 variables from the Vercel project if they were copied from the old deployment.
@@ -38,6 +39,8 @@ Provider keys are shared by all users and their searches use your provider
 account, so configure billing/usage limits before enabling live searches.
 Email is opt-in per search and goes only to that signed-in account's email;
 users cannot choose another recipient. Configure SMTP before enabling email.
+SMTP is also required for forgot-password emails. Set `PUBLIC_APP_URL` to the
+canonical Production URL so recovery links always point to your app.
 
 There is no shared login password and no frontend API URL to configure. Users
 register with their own email and a password of at least 12 characters. Their

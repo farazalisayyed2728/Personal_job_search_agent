@@ -200,7 +200,7 @@ class GeminiProvider(Provider):
             "generationConfig": gen,
         }
         if system:
-            body["system_instruction"] = {"parts": [{"text": system}]}
+            body["systemInstruction"] = {"parts": [{"text": system}]}
         return self._post(model, body)
 
     def complete_document(self, model: str, prompt: str, pdf: bytes,

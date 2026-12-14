@@ -1,5 +1,7 @@
 import json
+import hashlib
 import re
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from fastapi import HTTPException
@@ -23,6 +25,7 @@ class FakeAuthDatabase:
         self.users = {}
         self.sessions = {}
         self.attempts = {}
+        self.password_resets = {}
         self.next_user_id = 1
 
     def connect(self):
@@ -60,6 +63,22 @@ class FakeAuthConnection:
             return FakeResult((user_id,))
         if sql.startswith("DELETE FROM jobhunt_sessions WHERE expires_at"):
             return FakeResult()
+        if sql.startswith("DELETE FROM jobhunt_password_resets WHERE expires_at"):
+            return FakeResult()
+        if sql.startswith("DELETE FROM jobhunt_password_resets WHERE user_id"):
+            user_id = params[0]
+            self.database.password_resets = {
+                token: value for token, value in self.database.password_resets.items()
+                if value[0] != user_id
+            }
+            return FakeResult()
+        if sql.startswith("DELETE FROM jobhunt_password_resets WHERE token_hash"):
+            self.database.password_resets.pop(params[0], None)
+            return FakeResult()
+        if sql.startswith("INSERT INTO jobhunt_password_resets"):
+            token_hash, user_id, expires_at = params
+            self.database.password_resets[token_hash] = (user_id, expires_at)
+            return FakeResult()
         if sql.startswith("INSERT INTO jobhunt_run_locks"):
             return FakeResult((params[0],))
         if sql.startswith("DELETE FROM jobhunt_run_locks"):
@@ -77,6 +96,9 @@ class FakeAuthConnection:
         if sql.startswith("SELECT user_id, password_hash FROM jobhunt_users"):
             user = self.database.users.get(params[0])
             return FakeResult((user[0], user[1]) if user else None)
+        if sql.startswith("SELECT user_id FROM jobhunt_users WHERE email"):
+            user = self.database.users.get(params[0])
+            return FakeResult((user[0],) if user else None)
         if sql.startswith("SELECT email FROM jobhunt_users"):
             user = next(
                 (user for user in self.database.users.values() if user[0] == params[0]),
@@ -89,8 +111,31 @@ class FakeAuthConnection:
             user_id = self.database.sessions.get(params[0])
             return FakeResult((user_id,) if user_id else None)
         if sql.startswith("DELETE FROM jobhunt_sessions"):
+            if "WHERE user_id" in sql:
+                user_id = params[0]
+                self.database.sessions = {
+                    token: owner for token, owner in self.database.sessions.items()
+                    if owner != user_id
+                }
+                return FakeResult()
             self.database.sessions.pop(params[0], None)
             return FakeResult()
+        if sql.startswith("WITH reset AS"):
+            token_hash, password_hash = params
+            reset = self.database.password_resets.get(token_hash)
+            if not reset or reset[1] <= datetime.now(timezone.utc):
+                return FakeResult()
+            self.database.password_resets.pop(token_hash)
+            user_id = reset[0]
+            email = next(
+                (key for key, user in self.database.users.items() if user[0] == user_id),
+                None,
+            )
+            if email is None:
+                return FakeResult()
+            user = self.database.users[email]
+            self.database.users[email] = (user[0], password_hash, user[2], user[3])
+            return FakeResult((user_id,))
         if sql.startswith("SELECT profile FROM jobhunt_users"):
             user = next(
                 (user for user in self.database.users.values() if user[0] == params[0]),
@@ -328,3 +373,133 @@ def test_login_uses_registered_account_and_rejects_invalid_password(monkeypatch)
     valid = client.post("/api/auth/login", json=credentials)
     assert valid.status_code == 200
     assert client.get("/api/auth/status").json() == {"authenticated": True}
+
+
+def test_forgot_password_sends_generic_response_and_reset_link(monkeypatch):
+    database = FakeAuthDatabase()
+    monkeypatch.setattr(server, "connection", database.connect)
+    monkeypatch.setattr(server.mailer, "password_reset_settings", lambda: ("smtp", 587, "sender", "pass"))
+    sent = {}
+    monkeypatch.setattr(
+        server.mailer,
+        "send_password_reset",
+        lambda email, url: sent.update(email=email, url=url),
+    )
+    client = TestClient(server.app)
+    client.post(
+        "/api/auth/register",
+        json={"email": "person@example.com", "password": "a-very-long-password"},
+    )
+    client.post("/api/auth/logout")
+
+    response = client.post(
+        "/api/auth/forgot-password",
+        json={"email": "Person@Example.com"},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["message"].startswith("If an account exists")
+    assert sent["email"] == "person@example.com"
+    assert sent["url"].startswith("http://testserver/?token=")
+    token = sent["url"].split("token=", 1)[1]
+    assert hashlib.sha256(token.encode()).hexdigest() in database.password_resets
+
+
+def test_password_reset_changes_password_consumes_token_and_revokes_sessions(monkeypatch):
+    database = FakeAuthDatabase()
+    monkeypatch.setattr(server, "connection", database.connect)
+    monkeypatch.setattr(server.mailer, "password_reset_settings", lambda: ("smtp", 587, "sender", "pass"))
+    sent = {}
+    monkeypatch.setattr(
+        server.mailer,
+        "send_password_reset",
+        lambda email, url: sent.update(email=email, url=url),
+    )
+    client = TestClient(server.app)
+    client.post(
+        "/api/auth/register",
+        json={"email": "person@example.com", "password": "a-very-long-password"},
+    )
+    token = next(iter(database.sessions))
+    client.post(
+        "/api/auth/forgot-password",
+        json={"email": "person@example.com"},
+    )
+    raw_token = sent["url"].split("token=", 1)[1]
+
+    response = client.post(
+        "/api/auth/reset-password",
+        json={"token": raw_token, "password": "a-new-long-password"},
+    )
+
+    assert response.status_code == 200
+    user = database.users["person@example.com"]
+    assert server.verify_password("a-new-long-password", user[1])
+    assert token not in database.sessions
+    assert not database.password_resets
+    assert client.post(
+        "/api/auth/reset-password",
+        json={"token": raw_token, "password": "another-new-password"},
+    ).status_code == 400
+    assert client.post(
+        "/api/auth/login",
+        json={"email": "person@example.com", "password": "a-new-long-password"},
+    ).status_code == 200
+
+
+def test_expired_password_reset_link_cannot_change_password(monkeypatch):
+    database = FakeAuthDatabase()
+    monkeypatch.setattr(server, "connection", database.connect)
+    monkeypatch.setattr(server.mailer, "password_reset_settings", lambda: ("smtp", 587, "sender", "pass"))
+    sent = {}
+    monkeypatch.setattr(
+        server.mailer,
+        "send_password_reset",
+        lambda email, url: sent.update(email=email, url=url),
+    )
+    client = TestClient(server.app)
+    client.post(
+        "/api/auth/register",
+        json={"email": "person@example.com", "password": "a-very-long-password"},
+    )
+    client.post(
+        "/api/auth/forgot-password",
+        json={"email": "person@example.com"},
+    )
+    token = sent["url"].split("token=", 1)[1]
+    token_hash = hashlib.sha256(token.encode()).hexdigest()
+    user_id, _expires_at = database.password_resets[token_hash]
+    database.password_resets[token_hash] = (
+        user_id,
+        datetime.now(timezone.utc) - timedelta(seconds=1),
+    )
+
+    response = client.post(
+        "/api/auth/reset-password",
+        json={"token": token, "password": "a-new-long-password"},
+    )
+
+    assert response.status_code == 400
+    assert server.verify_password(
+        "a-very-long-password",
+        database.users["person@example.com"][1],
+    )
+
+
+def test_forgot_password_requires_mail_configuration(monkeypatch):
+    def missing_settings():
+        raise ValueError("SMTP is not configured")
+
+    monkeypatch.setattr(
+        server.mailer,
+        "password_reset_settings",
+        missing_settings,
+    )
+
+    response = TestClient(server.app).post(
+        "/api/auth/forgot-password",
+        json={"email": "person@example.com"},
+    )
+
+    assert response.status_code == 503
+    assert response.json()["detail"] == "SMTP is not configured"

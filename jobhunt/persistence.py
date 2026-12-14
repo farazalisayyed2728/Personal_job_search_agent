@@ -80,6 +80,21 @@ def connection() -> Iterator[Connection]:
             )
             conn.execute(
                 """
+                CREATE TABLE IF NOT EXISTS jobhunt_password_resets (
+                    token_hash TEXT PRIMARY KEY,
+                    user_id BIGINT NOT NULL REFERENCES jobhunt_users(user_id) ON DELETE CASCADE,
+                    expires_at TIMESTAMPTZ NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE INDEX IF NOT EXISTS jobhunt_password_resets_user_id_idx
+                ON jobhunt_password_resets(user_id)
+                """
+            )
+            conn.execute(
+                """
                 CREATE TABLE IF NOT EXISTS jobhunt_user_jobs (
                     user_id BIGINT NOT NULL REFERENCES jobhunt_users(user_id) ON DELETE CASCADE,
                     job_id TEXT NOT NULL,

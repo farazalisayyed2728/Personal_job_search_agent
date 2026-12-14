@@ -191,13 +191,33 @@ def test_fenced_reply_with_preamble_still_scores(capsys):
 
 def test_one_bad_batch_warns_and_the_run_continues(capsys):
     jobs = make_jobs(4)
-    stub = StubProvider(["I'd rather not answer that.", scores_reply(jobs[2:])])
+    stub = StubProvider([
+        "I'd rather not answer that.",
+        "still not JSON",
+        "still not JSON",
+        scores_reply(jobs[2:]),
+    ])
 
     llm.screen(jobs, PROFILE, batch_size=2, provider=stub, model="m")
 
     assert [j.score for j in jobs[:2]] == [None, None]   # batch 1 dropped
     assert [j.score for j in jobs[2:]] == [8.0, 8.0]     # batch 2 survived
-    assert "screen batch 1 failed" in capsys.readouterr().out
+    assert "screen batch 1a failed" in capsys.readouterr().out
+
+
+def test_invalid_screen_batch_is_retried_as_smaller_batches(capsys):
+    jobs = make_jobs(4)
+    stub = StubProvider([
+        "truncated model output",
+        scores_reply(jobs[:2]),
+        scores_reply(jobs[2:]),
+    ])
+
+    llm.screen(jobs, PROFILE, batch_size=4, provider=stub, model="m")
+
+    assert [job.score for job in jobs] == [8.0, 8.0, 8.0, 8.0]
+    assert len(stub.calls) == 3
+    assert "retrying as smaller batches" in capsys.readouterr().out
 
 
 def test_a_provider_error_does_not_abort_screening():
@@ -386,6 +406,38 @@ def test_gemini_retries_temporary_service_unavailable(clean_env):
     assert result == "[]"
     assert len(calls) == 3
     assert delays == [1, 2]
+
+
+def test_gemini_sends_system_instruction_using_api_field_name(clean_env):
+    clean_env.setenv("GEMINI_API_KEY", "test-key")
+    response = SimpleNamespace(
+        status_code=200,
+        text="ok",
+        headers={},
+        json=lambda: {
+            "candidates": [{
+                "content": {"parts": [{"text": "[]"}]},
+                "finishReason": "STOP",
+            }],
+        },
+    )
+    captured = {}
+
+    def post(_url, **kwargs):
+        captured.update(kwargs)
+        return response
+
+    clean_env.setattr(providers.requests, "post", post)
+
+    result = providers.GeminiProvider().complete(
+        "model", "Return only JSON.", "Score the jobs.", 100, json_mode=True
+    )
+
+    assert result == "[]"
+    assert captured["json"]["systemInstruction"] == {
+        "parts": [{"text": "Return only JSON."}],
+    }
+    assert "system_instruction" not in captured["json"]
 
 
 def test_gemini_stops_after_bounded_transient_retries(clean_env):

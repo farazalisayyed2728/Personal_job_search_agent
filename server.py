@@ -7,15 +7,18 @@ import os
 from dotenv import load_dotenv
 
 import json
+import logging
 import re
 import subprocess
 import sys
 import secrets
 import hashlib
+import smtplib
 import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlencode, urlsplit
 
 import yaml
 from fastapi import Depends, FastAPI, HTTPException, Request, Response, status
@@ -26,6 +29,7 @@ from pydantic import BaseModel, Field, field_validator
 from psycopg.types.json import Jsonb
 
 from jobhunt.persistence import PersistenceError, connection
+from jobhunt import mailer
 from jobhunt.store import Store
 
 
@@ -36,6 +40,7 @@ SESSION_COOKIE = "jobhunt_session"
 RUN_LOCK = threading.Lock()
 PASSWORD_ITERATIONS = 600_000
 EMAIL_PATTERN = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+logger = logging.getLogger(__name__)
 
 allowed_origins = [
     origin.strip()
@@ -62,6 +67,30 @@ class Credentials(BaseModel):
         if len(normalized) > 254 or not EMAIL_PATTERN.fullmatch(normalized):
             raise ValueError("Enter a valid email address")
         return normalized
+
+    @field_validator("password")
+    @classmethod
+    def validate_password(cls, value: str) -> str:
+        if len(value) < 12 or len(value) > 128:
+            raise ValueError("Password must be between 12 and 128 characters")
+        return value
+
+
+class EmailRequest(BaseModel):
+    email: str
+
+    @field_validator("email")
+    @classmethod
+    def normalize_email(cls, value: str) -> str:
+        normalized = value.strip().lower()
+        if len(normalized) > 254 or not EMAIL_PATTERN.fullmatch(normalized):
+            raise ValueError("Enter a valid email address")
+        return normalized
+
+
+class PasswordReset(BaseModel):
+    token: str = Field(min_length=20, max_length=200)
+    password: str
 
     @field_validator("password")
     @classmethod
@@ -216,6 +245,34 @@ def set_session_cookie(response: Response, token: str) -> None:
     )
 
 
+def reset_link_base(request: Request) -> str:
+    configured_url = (os.getenv("PUBLIC_APP_URL") or "").strip()
+    if not configured_url and os.getenv("VERCEL"):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="PUBLIC_APP_URL must be configured for password recovery.",
+        )
+    base_url = configured_url or str(request.base_url)
+    try:
+        parsed = urlsplit(base_url)
+    except ValueError as error:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="PUBLIC_APP_URL must be a valid HTTP or HTTPS URL.",
+        ) from error
+    if (
+        parsed.scheme not in {"http", "https"}
+        or not parsed.netloc
+        or parsed.username
+        or parsed.password
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="PUBLIC_APP_URL must be a valid HTTP or HTTPS URL.",
+        )
+    return f"{parsed.scheme}://{parsed.netloc}"
+
+
 @app.post("/api/auth/register", status_code=status.HTTP_201_CREATED)
 def register(body: Credentials, response: Response, request: Request):
     client_hash = attempt_key(request, "register")
@@ -273,6 +330,138 @@ def register(body: Credentials, response: Response, request: Request):
         )
     set_session_cookie(response, token)
     return {"ok": True}
+
+
+@app.post("/api/auth/forgot-password")
+def forgot_password(body: EmailRequest, request: Request):
+    try:
+        mailer.password_reset_settings()
+    except ValueError as error:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(error),
+        ) from error
+    base_url = reset_link_base(request)
+    client_hash = attempt_key(request, "password-reset-request")
+    token_hash = None
+    raw_token = None
+    try:
+        with connection() as conn:
+            if not check_auth_rate_limit(conn, client_hash):
+                raise HTTPException(
+                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                    detail="Too many attempts. Try again in a few minutes.",
+                )
+            conn.execute(
+                "INSERT INTO jobhunt_login_attempts (client_hash) VALUES (%s)",
+                (client_hash,),
+            )
+            conn.execute(
+                "DELETE FROM jobhunt_password_resets WHERE expires_at <= now()"
+            )
+            user = conn.execute(
+                "SELECT user_id FROM jobhunt_users WHERE email = %s",
+                (body.email,),
+            ).fetchone()
+            if user:
+                raw_token = secrets.token_urlsafe(32)
+                token_hash = hashlib.sha256(raw_token.encode()).hexdigest()
+                conn.execute(
+                    "DELETE FROM jobhunt_password_resets WHERE user_id = %s",
+                    (user[0],),
+                )
+                conn.execute(
+                    """
+                    INSERT INTO jobhunt_password_resets (token_hash, user_id, expires_at)
+                    VALUES (%s, %s, %s)
+                    """,
+                    (
+                        token_hash,
+                        user[0],
+                        datetime.now(timezone.utc) + timedelta(minutes=30),
+                    ),
+                )
+    except PersistenceError as error:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(error),
+        ) from error
+
+    if raw_token and token_hash:
+        reset_url = f"{base_url}/?{urlencode({'token': raw_token})}"
+        try:
+            mailer.send_password_reset(body.email, reset_url)
+        except (OSError, smtplib.SMTPException):
+            logger.exception("Could not send a password recovery email")
+            try:
+                with connection() as conn:
+                    conn.execute(
+                        "DELETE FROM jobhunt_password_resets WHERE token_hash = %s",
+                        (token_hash,),
+                    )
+            except PersistenceError:
+                logger.exception("Could not revoke an unsent password recovery token")
+
+    return {
+        "ok": True,
+        "message": "If an account exists for that email, a password reset link will be sent.",
+    }
+
+
+@app.post("/api/auth/reset-password")
+def reset_password(body: PasswordReset, request: Request):
+    client_hash = attempt_key(request, "password-reset-complete")
+    token_hash = hashlib.sha256(body.token.encode()).hexdigest()
+    try:
+        with connection() as conn:
+            if not check_auth_rate_limit(conn, client_hash):
+                raise HTTPException(
+                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                    detail="Too many attempts. Try again in a few minutes.",
+                )
+            user = conn.execute(
+                """
+                WITH reset AS (
+                    DELETE FROM jobhunt_password_resets
+                    WHERE token_hash = %s AND expires_at > now()
+                    RETURNING user_id
+                )
+                UPDATE jobhunt_users
+                SET password_hash = %s
+                WHERE user_id = (SELECT user_id FROM reset)
+                RETURNING user_id
+                """,
+                (token_hash, hash_password(body.password)),
+            ).fetchone()
+            if not user:
+                conn.execute(
+                    "INSERT INTO jobhunt_login_attempts (client_hash) VALUES (%s)",
+                    (client_hash,),
+                )
+            else:
+                conn.execute(
+                    "DELETE FROM jobhunt_password_resets WHERE user_id = %s",
+                    (user[0],),
+                )
+                conn.execute(
+                    "DELETE FROM jobhunt_sessions WHERE user_id = %s",
+                    (user[0],),
+                )
+                conn.execute(
+                    "DELETE FROM jobhunt_login_attempts WHERE client_hash = %s",
+                    (client_hash,),
+                )
+    except PersistenceError as error:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(error),
+        ) from error
+    if not user:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="This password reset link is invalid or has expired.",
+        )
+    return {"ok": True, "message": "Password updated. Sign in with your new password."}
 
 
 @app.post("/api/auth/login")

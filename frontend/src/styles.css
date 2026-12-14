@@ -124,6 +124,7 @@ main { min-width: 0; padding: 28px 34px 42px; }
 .login-card input { height: 42px; border: 1px solid #dde2e7; border-radius: 8px; padding: 0 12px; outline: none; }
 .login-card input:focus { border-color: #8e99aa; box-shadow: 0 0 0 3px #edf0f4; }
 .login-error { margin-top: 10px; border-radius: 8px; padding: 9px 10px; background: #faf0f0; color: #9b5454; font-size: 12px; }
+.login-success { margin-top: 10px; border-radius: 8px; padding: 9px 10px; background: #eef7f0; color: #39734b; font-size: 12px; line-height: 1.5; }
 .login-button { justify-content: center; margin-top: 14px; }
 .auth-mode-button { margin-top: 14px; border: 0; background: transparent; color: #596579; cursor: pointer; font-size: 12px; }
 

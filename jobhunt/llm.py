@@ -52,12 +52,19 @@ def parse_json(raw: str) -> Any:
         i, k = cleaned.find(opener), cleaned.rfind(closer)
         if i != -1 and k > i:
             candidates.append((i, cleaned[i:k + 1]))
+    last_error = None
     for _, blob in sorted(candidates):
         try:
             return json.loads(blob)
-        except json.JSONDecodeError:
+        except json.JSONDecodeError as error:
+            last_error = error
             continue
-    raise ValueError(f"could not parse JSON from model reply: {cleaned[:300]!r}")
+    if last_error:
+        raise ValueError(
+            f"could not parse JSON ({last_error.msg} at line "
+            f"{last_error.lineno}, column {last_error.colno})"
+        ) from last_error
+    raise ValueError("could not find a JSON array or object in the model reply")
 
 
 def _as_list(payload: Any) -> list[dict]:
@@ -155,8 +162,7 @@ def screen(jobs: list[Job], profile: dict, batch_size: int = 8, jd_chars: int = 
     batch_size = max(1, int(batch_size))
     profile_blob = json.dumps(profile, ensure_ascii=False)
 
-    for start in range(0, len(jobs), batch_size):
-        batch = jobs[start:start + batch_size]
+    def score_batch(batch: list[Job], batch_number: str) -> None:
         payload = [{
             "job_id": j.job_id,
             "company": j.company,
@@ -165,7 +171,6 @@ def screen(jobs: list[Job], profile: dict, batch_size: int = 8, jd_chars: int = 
             "description": j.description[:jd_chars],
         } for j in batch]
 
-        n = start // batch_size + 1
         try:
             raw = provider.complete(
                 model, SCREEN_SYSTEM,
@@ -179,8 +184,20 @@ def screen(jobs: list[Job], profile: dict, batch_size: int = 8, jd_chars: int = 
                 if jid:
                     results[str(jid)] = r
         except (LLMError, ValueError, KeyError, TypeError) as e:
-            print(f"  ! screen batch {n} failed ({type(e).__name__}: {e}) — skipping")
-            continue
+            if len(batch) > 1 and not isinstance(e, LLMError):
+                midpoint = len(batch) // 2
+                print(
+                    f"  ! screen batch {batch_number} returned invalid JSON; "
+                    "retrying as smaller batches"
+                )
+                score_batch(batch[:midpoint], f"{batch_number}a")
+                score_batch(batch[midpoint:], f"{batch_number}b")
+                return
+            print(
+                f"  ! screen batch {batch_number} failed "
+                f"({type(e).__name__}: {e}) — skipping"
+            )
+            return
 
         for j in batch:
             r = results.get(j.job_id)
@@ -192,6 +209,9 @@ def screen(jobs: list[Job], profile: dict, batch_size: int = 8, jd_chars: int = 
                 j.score = 0.0
             j.reason = str(r.get("reason", "")).strip()
 
+    for start in range(0, len(jobs), batch_size):
+        batch = jobs[start:start + batch_size]
+        score_batch(batch, str(start // batch_size + 1))
         print(f"  screened {min(start + batch_size, len(jobs))}/{len(jobs)}")
 
     return jobs
